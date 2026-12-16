@@ -9,7 +9,6 @@ BASE_URL = (
     f"https://www.thesportsdb.com/api/v1/json/{API_KEY}"
 )
 
-# The 40 selected football competitions.
 LEAGUES = [
     ("English Premier League", 4328),
     ("Spanish La Liga", 4335),
@@ -28,7 +27,6 @@ LEAGUES = [
     ("Ukrainian First League", 4677),
     ("Irish Premier Division", 4643),
     ("Irish First Division", 4757),
-
     ("Iranian Azadegan League", 4741),
     ("Iranian Persian Gulf Pro League", 4742),
     ("Saudi First Division League", 5627),
@@ -37,13 +35,11 @@ LEAGUES = [
     ("South Korean K League 2", 4822),
     ("South Korean K3 League", 5639),
     ("Bahrain Premier League", 4826),
-
     ("Kenyan Premier League", 4745),
     ("Nigerian NPFL", 4827),
     ("Algerian Ligue 1", 4753),
     ("Algerian League 2", 5987),
     ("South African Premier Soccer League", 4802),
-
     ("Ecuadorian Serie A", 4686),
     ("Ecuadorian Serie B", 4957),
     ("Argentina Primera B Metropolitana", 5215),
@@ -56,37 +52,49 @@ LEAGUES = [
     ("Uruguayan Segunda Division", 5072),
 ]
 
-
 session = requests.Session()
+
+session.headers.update({
+    "User-Agent": "DrawOracle/1.0"
+})
 
 
 def get_recent_matches(league_id):
 
     url = f"{BASE_URL}/eventspastleague.php"
 
-    for attempt in range(4):
+    for attempt in range(5):
 
         try:
             response = session.get(
                 url,
                 params={"id": league_id},
-                timeout=25
+                timeout=30
             )
 
             if response.status_code == 429:
-                wait = int(
-                    response.headers.get("Retry-After", 30)
+
+                retry_after = response.headers.get(
+                    "Retry-After"
                 )
-                wait = min(wait, 180)
+
+                try:
+                    wait = int(retry_after)
+                except (TypeError, ValueError):
+                    wait = 65
+
+                wait = min(max(wait, 10), 180)
 
                 print(
-                    f"Rate limited. Waiting {wait} seconds..."
+                    f"Rate limit reached. "
+                    f"Waiting {wait} seconds."
                 )
 
                 time.sleep(wait)
                 continue
 
             if response.status_code >= 500:
+
                 raise requests.RequestException(
                     f"Server error: {response.status_code}"
                 )
@@ -95,9 +103,11 @@ def get_recent_matches(league_id):
 
             data = response.json()
 
-            events = data.get("results") or []
+            # Correct TheSportsDB response field.
+            events = data.get("events") or []
 
             if not isinstance(events, list):
+                print("Unexpected API response format.")
                 return []
 
             return events
@@ -107,15 +117,15 @@ def get_recent_matches(league_id):
             ValueError
         ) as error:
 
-            wait = 5 * (2 ** attempt)
+            wait = min(10 * (2 ** attempt), 120)
 
             print(
-                f"Request error for league {league_id}: "
-                f"{error}"
+                f"Request failed for league "
+                f"{league_id}: {error}"
             )
 
-            if attempt < 3:
-                print(f"Retrying in {wait} seconds...")
+            if attempt < 4:
+                print(f"Retrying in {wait} seconds.")
                 time.sleep(wait)
 
     return []
@@ -136,6 +146,7 @@ def analyse_matches(events):
         home_score = event.get("intHomeScore")
         away_score = event.get("intAwayScore")
 
+        # Ignore unplayed fixtures.
         if home_score is None or away_score is None:
             continue
 
@@ -157,12 +168,10 @@ def analyse_matches(events):
     if played == 0:
         return None
 
-    draw_rate = (draws / played) * 100
-
     return {
         "played": played,
         "draws": draws,
-        "draw_rate": draw_rate,
+        "draw_rate": (draws / played) * 100,
         "home_avg": home_goals / played,
         "away_avg": away_goals / played
     }
@@ -170,11 +179,15 @@ def analyse_matches(events):
 
 def main():
 
-    print("=" * 65)
+    print("=" * 75)
     print("DRAWORACLE HISTORICAL DRAW-RATE ANALYSIS")
-    print("=" * 65)
+    print("=" * 75)
 
-    print("Analysis date:", datetime.now().strftime("%Y-%m-%d"))
+    print(
+        "Analysis date:",
+        datetime.now().strftime("%Y-%m-%d")
+    )
+
     print("Competitions:", len(LEAGUES))
     print("")
 
@@ -185,11 +198,15 @@ def main():
     ):
 
         print(
-            f"[{number}/{len(LEAGUES)}] "
+            f"\n[{number}/{len(LEAGUES)}] "
             f"Analysing {league_name}..."
         )
 
         events = get_recent_matches(league_id)
+
+        print(
+            f"API match records returned: {len(events)}"
+        )
 
         analysis = analyse_matches(events)
 
@@ -202,17 +219,19 @@ def main():
             })
 
             print(
-                f"Matches: {analysis['played']} | "
+                f"Completed matches: {analysis['played']} | "
                 f"Draws: {analysis['draws']} | "
                 f"Draw rate: {analysis['draw_rate']:.1f}%"
             )
 
         else:
 
-            print("No usable completed matches returned.")
+            print(
+                "No usable completed match records."
+            )
 
-        # Allow time between requests.
-        time.sleep(3.5)
+        # Pause between league requests.
+        time.sleep(4)
 
     results.sort(
         key=lambda item: item["draw_rate"],
@@ -220,37 +239,43 @@ def main():
     )
 
     print("\n")
-    print("=" * 85)
-    print("LEAGUES RANKED BY RECENT DRAW RATE")
-    print("=" * 85)
+    print("=" * 95)
+    print("LEAGUES RANKED BY HISTORICAL DRAW RATE")
+    print("=" * 95)
 
     print(
-        f"{'RANK':<6}"
-        f"{'LEAGUE':<37}"
-        f"{'MATCHES':<10}"
-        f"{'DRAWS':<8}"
+        f"{'RANK':<7}"
+        f"{'LEAGUE':<40}"
+        f"{'MATCHES':<12}"
+        f"{'DRAWS':<10}"
         f"{'DRAW RATE':<12}"
     )
 
-    print("-" * 85)
+    print("-" * 95)
 
     for rank, item in enumerate(results, start=1):
 
         print(
-            f"{rank:<6}"
-            f"{item['name']:<37}"
-            f"{item['played']:<10}"
-            f"{item['draws']:<8}"
+            f"{rank:<7}"
+            f"{item['name']:<40}"
+            f"{item['played']:<12}"
+            f"{item['draws']:<10}"
             f"{item['draw_rate']:.1f}%"
         )
 
-    print("-" * 85)
+    print("-" * 95)
 
     print(
-        f"\nCompetitions with usable data: {len(results)}"
+        "\nCompetitions with usable data:",
+        len(results)
     )
 
-    print("Analysis completed.")
+    print(
+        "Competitions without usable data:",
+        len(LEAGUES) - len(results)
+    )
+
+    print("\nAnalysis completed.")
 
 
 if __name__ == "__main__":
