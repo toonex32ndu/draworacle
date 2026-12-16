@@ -8,7 +8,7 @@ from requests.exceptions import RequestException
 
 
 # ============================================================
-# DRAWORACLE - 40-LEAGUE FOOTBALL DRAW PREDICTION ENGINE
+# DRAWORACLE - 40 LEAGUE PREDICTION ENGINE
 # ============================================================
 
 API_KEY = "123"
@@ -20,8 +20,9 @@ BASE_URL = (
 DAYS_AHEAD = 4
 MAX_PREDICTIONS = 10
 MINIMUM_PASSED_CONDITIONS = 4
+RECENT_MATCH_LIMIT = 5
 
-REQUEST_TIMEOUT = 20
+REQUEST_TIMEOUT = 25
 REQUEST_DELAY = 2
 MAX_RETRIES = 4
 
@@ -34,7 +35,7 @@ team_stats_cache = {}
 
 
 # ============================================================
-# 40 VERIFIED COMPETITIONS
+# 40 VERIFIED LEAGUES
 # ============================================================
 
 LEAGUES = [
@@ -82,8 +83,9 @@ LEAGUES = [
 
 
 # ============================================================
-# OBSERVED DRAW RATES FROM THE LATEST 40-LEAGUE ANALYSIS
-# These are preliminary sample rates, not match probabilities.
+# PRELIMINARY LEAGUE DRAW RATES
+# Based on the latest draw_rates.py analysis.
+# These are sample statistics, not match probabilities.
 # ============================================================
 
 LEAGUE_RATE = {
@@ -163,13 +165,13 @@ def api_request(endpoint, params=None):
                 )
 
                 try:
-                    wait_time = int(retry_after)
+                    wait_time = max(5, int(retry_after))
                 except (TypeError, ValueError):
                     wait_time = 120
 
                 print(
-                    f"API rate limit. Waiting "
-                    f"{wait_time} seconds..."
+                    f"API rate limit reached. "
+                    f"Waiting {wait_time} seconds..."
                 )
 
                 time.sleep(wait_time)
@@ -177,11 +179,11 @@ def api_request(endpoint, params=None):
 
             if response.status_code >= 500:
 
-                wait_time = 15 * attempt
+                wait_time = 10 * attempt
 
                 print(
-                    f"API server error. Retry "
-                    f"{attempt}/{MAX_RETRIES} "
+                    f"API server error. "
+                    f"Retry {attempt}/{MAX_RETRIES} "
                     f"in {wait_time} seconds."
                 )
 
@@ -192,23 +194,271 @@ def api_request(endpoint, params=None):
 
             data = response.json()
 
-            if not isinstance(data, dict):
-                return {}
+            if isinstance(data, dict):
+                return data
 
-            return data
+            return {}
 
         except (RequestException, ValueError) as error:
 
             print(
-                f"API request failed "
-                f"({attempt}/{MAX_RETRIES}): {error}"
+                f"Request error for {endpoint}: {error}"
             )
 
             if attempt < MAX_RETRIES:
-                time.sleep(10 * attempt)
+                time.sleep(5 * attempt)
 
-    print(f"Unable to retrieve {endpoint}.")
+    print(f"Could not retrieve endpoint: {endpoint}")
+
     return {}
+
+
+# ============================================================
+# SAFE SCORE CONVERSION
+# ============================================================
+
+def to_number(value):
+
+    try:
+        if value is None or str(value).strip() == "":
+            return None
+
+        return int(value)
+
+    except (TypeError, ValueError):
+        return None
+
+
+# ============================================================
+# TEAM NAME NORMALISATION
+# ============================================================
+
+def normalise_name(name):
+
+    return " ".join(
+        str(name or "").strip().casefold().split()
+    )
+
+
+def team_names_match(requested_name, api_team):
+
+    requested = normalise_name(requested_name)
+
+    official = normalise_name(
+        api_team.get("strTeam")
+    )
+
+    if requested == official:
+        return True
+
+    alternate = api_team.get("strTeamAlternate") or ""
+
+    alternatives = [
+        normalise_name(name)
+        for name in alternate.split(",")
+    ]
+
+    return requested in alternatives
+
+
+# ============================================================
+# FIND TEAM ID
+# ============================================================
+
+def get_team_id(team):
+
+    cache_key = normalise_name(team)
+
+    if cache_key in team_id_cache:
+        return team_id_cache[cache_key]
+
+    data = api_request(
+        "searchteams.php",
+        {"t": team}
+    )
+
+    teams = data.get("teams") or []
+
+    if not isinstance(teams, list):
+        return None
+
+    selected_team = None
+
+    # Prefer exact official or alternate-name matches.
+    for item in teams:
+
+        if not isinstance(item, dict):
+            continue
+
+        if team_names_match(team, item):
+            selected_team = item
+            break
+
+    # Only use a single result if the API returned
+    # exactly one possible team.
+    if selected_team is None and len(teams) == 1:
+        selected_team = teams[0]
+
+    if not selected_team:
+
+        print(
+            f"Team ID not found for: {team}"
+        )
+
+        return None
+
+    team_id = selected_team.get("idTeam")
+
+    if not team_id:
+        return None
+
+    team_id_cache[cache_key] = str(team_id)
+
+    print(
+        f"Found team ID for {team}: {team_id}"
+    )
+
+    return str(team_id)
+
+
+# ============================================================
+# RECENT TEAM STATISTICS
+# ============================================================
+
+def get_stats(team):
+
+    team_id = get_team_id(team)
+
+    if not team_id:
+        return None
+
+    if team_id in team_stats_cache:
+        return team_stats_cache[team_id]
+
+    data = api_request(
+        "eventslast.php",
+        {"id": team_id}
+    )
+
+    events = (
+        data.get("results")
+        or data.get("events")
+        or []
+    )
+
+    if not isinstance(events, list) or not events:
+
+        print(
+            f"No recent match records for {team}"
+        )
+
+        return None
+
+    valid_matches = []
+
+    for event in events:
+
+        if not isinstance(event, dict):
+            continue
+
+        home_score = to_number(
+            event.get("intHomeScore")
+        )
+
+        away_score = to_number(
+            event.get("intAwayScore")
+        )
+
+        if home_score is None or away_score is None:
+            continue
+
+        # Confirm that the requested team actually
+        # participated in this event.
+        home_id = str(event.get("idHomeTeam") or "")
+        away_id = str(event.get("idAwayTeam") or "")
+
+        if home_id == team_id:
+            team_goals = home_score
+            opponent_goals = away_score
+
+        elif away_id == team_id:
+            team_goals = away_score
+            opponent_goals = home_score
+
+        else:
+            # Fallback for records without usable IDs.
+            home_name = event.get("strHomeTeam", "")
+            away_name = event.get("strAwayTeam", "")
+
+            if normalise_name(home_name) == normalise_name(team):
+                team_goals = home_score
+                opponent_goals = away_score
+
+            elif normalise_name(away_name) == normalise_name(team):
+                team_goals = away_score
+                opponent_goals = home_score
+
+            else:
+                # Do not accidentally count another team's match.
+                continue
+
+        match_date = event.get("dateEvent") or ""
+
+        valid_matches.append({
+            "date": match_date,
+            "goals": team_goals,
+            "opponent_goals": opponent_goals
+        })
+
+    if not valid_matches:
+
+        print(
+            f"No usable completed matches for {team}"
+        )
+
+        return None
+
+    # Most recent matches first.
+    valid_matches.sort(
+        key=lambda item: item["date"],
+        reverse=True
+    )
+
+    recent = valid_matches[:RECENT_MATCH_LIMIT]
+
+    games = len(recent)
+
+    total_goals = sum(
+        match["goals"] for match in recent
+    )
+
+    draws = sum(
+        1 for match in recent
+        if match["goals"] == match["opponent_goals"]
+    )
+
+    wins = sum(
+        1 for match in recent
+        if match["goals"] > match["opponent_goals"]
+    )
+
+    stats = {
+        "avg": total_goals / games,
+        "draw": draws / games,
+        "win": wins / games,
+        "games": games
+    }
+
+    team_stats_cache[team_id] = stats
+
+    print(
+        f"Statistics for {team}: "
+        f"{games} matches, "
+        f"average goals {stats['avg']:.2f}, "
+        f"draw rate {stats['draw'] * 100:.1f}%"
+    )
+
+    return stats
 
 
 # ============================================================
@@ -225,148 +475,10 @@ def poisson_p(k, lam):
 
 
 # ============================================================
-# FIND TEAM ID
+# FOUR-CONDITION DRAW SCREENING MODEL
 # ============================================================
 
-def get_team_id(team):
-
-    if team in team_id_cache:
-        return team_id_cache[team]
-
-    data = api_request(
-        "searchteams.php",
-        {"t": team}
-    )
-
-    teams = data.get("teams") or []
-
-    if not isinstance(teams, list):
-        return None
-
-    selected_team = None
-
-    for item in teams:
-
-        if not isinstance(item, dict):
-            continue
-
-        if (
-            item.get("strTeam", "").strip().casefold()
-            == team.strip().casefold()
-        ):
-            selected_team = item
-            break
-
-    if selected_team is None and len(teams) == 1:
-        selected_team = teams[0]
-
-    if not selected_team:
-        print(f"Team ID not found: {team}")
-        return None
-
-    team_id = selected_team.get("idTeam")
-
-    if not team_id:
-        return None
-
-    team_id_cache[team] = team_id
-
-    print(f"Found team ID for {team}: {team_id}")
-
-    return team_id
-
-
-# ============================================================
-# RECENT TEAM STATISTICS
-# ============================================================
-
-def get_stats(team):
-
-    if team in team_stats_cache:
-        return team_stats_cache[team]
-
-    team_id = get_team_id(team)
-
-    if not team_id:
-        return None
-
-    data = api_request(
-        "eventslast.php",
-        {"id": team_id}
-    )
-
-    events = data.get("results") or data.get("events") or []
-
-    if not isinstance(events, list) or not events:
-        print(f"No recent match records found for {team}")
-        return None
-
-    goals = []
-    draws = 0
-    wins = 0
-    games = 0
-
-    for event in events:
-
-        if not isinstance(event, dict):
-            continue
-
-        try:
-            home_goals = int(event["intHomeScore"])
-            away_goals = int(event["intAwayScore"])
-
-            home_team = (
-                event.get("strHomeTeam", "")
-                .strip()
-                .casefold()
-            )
-
-            is_home = (
-                home_team == team.strip().casefold()
-            )
-
-            if is_home:
-                team_goals = home_goals
-                opponent_goals = away_goals
-            else:
-                team_goals = away_goals
-                opponent_goals = home_goals
-
-            goals.append(team_goals)
-            games += 1
-
-            if team_goals == opponent_goals:
-                draws += 1
-
-            elif team_goals > opponent_goals:
-                wins += 1
-
-            if games >= 5:
-                break
-
-        except (KeyError, TypeError, ValueError):
-            continue
-
-    if games == 0:
-        print(f"Insufficient statistics for {team}")
-        return None
-
-    stats = {
-        "avg": sum(goals) / len(goals),
-        "draw": draws / games,
-        "win": wins / games,
-    }
-
-    team_stats_cache[team] = stats
-
-    return stats
-
-
-# ============================================================
-# DRAW SCREENING MODEL
-# ============================================================
-
-def screen(home_stats, away_stats, rate):
+def screen(home_stats, away_stats, league_rate):
 
     home_xg = max(
         0.4,
@@ -393,34 +505,57 @@ def screen(home_stats, away_stats, rate):
 
     z = (
         -1.2
-        + 2.1 * rate
+        + 2.1 * league_rate
         + 1.4 * (
-            (home_stats["draw"] + away_stats["draw"]) / 2
+            (
+                home_stats["draw"]
+                + away_stats["draw"]
+            ) / 2
         )
         + 0.45
         - 0.008 * elo_difference
         - 0.35 * abs(home_xg - away_xg)
     )
 
-    logistic_score = 1 / (1 + math.exp(-z))
+    logistic_score = 1 / (
+        1 + math.exp(-z)
+    )
 
     final_score = (
         0.5 * poisson_draw
         + 0.5 * logistic_score
     ) * 100
 
+    condition_1 = league_rate >= 0.24
+    condition_2 = poisson_draw >= 0.25
+    condition_3 = elo_difference < 75
+    condition_4 = final_score >= 34
+
     passed = sum([
-        rate >= 0.24,
-        poisson_draw >= 0.25,
-        elo_difference < 75,
-        final_score >= 34
+        condition_1,
+        condition_2,
+        condition_3,
+        condition_4
     ])
 
-    return final_score, passed, elo_difference
+    conditions = {
+        "league_rate": condition_1,
+        "poisson": condition_2,
+        "elo": condition_3,
+        "score": condition_4
+    }
+
+    return (
+        final_score,
+        passed,
+        elo_difference,
+        poisson_draw,
+        conditions
+    )
 
 
 # ============================================================
-# RETRIEVE FIXTURES FROM ALL 40 LEAGUES
+# UPCOMING FIXTURES FROM ALL 40 LEAGUES
 # ============================================================
 
 def get_fixtures():
@@ -429,10 +564,12 @@ def get_fixtures():
 
     today = datetime.now(timezone.utc).date()
 
-    # Analyse leagues with higher observed draw rates first.
+    # Highest observed league draw rates first.
     ordered_leagues = sorted(
         LEAGUES,
-        key=lambda item: LEAGUE_RATE.get(item[1], 0),
+        key=lambda item: LEAGUE_RATE.get(
+            item[1], 0
+        ),
         reverse=True
     )
 
@@ -440,6 +577,8 @@ def get_fixtures():
         f"Retrieving fixtures from "
         f"{len(ordered_leagues)} competitions..."
     )
+
+    leagues_with_fixtures = 0
 
     for number, (league_id, league_name) in enumerate(
         ordered_leagues, 1
@@ -458,7 +597,8 @@ def get_fixtures():
         events = data.get("events") or []
 
         if not isinstance(events, list):
-            print("Unexpected fixture response.")
+
+            print("Invalid fixture response.")
             continue
 
         league_count = 0
@@ -469,8 +609,10 @@ def get_fixtures():
                 continue
 
             try:
+                date_text = event.get("dateEvent", "")
+
                 match_date = datetime.strptime(
-                    event.get("dateEvent", ""),
+                    date_text,
                     "%Y-%m-%d"
                 ).date()
 
@@ -479,6 +621,26 @@ def get_fixtures():
                 ).days
 
                 if not 0 <= days_until_match <= DAYS_AHEAD:
+                    continue
+
+                # Skip postponed or cancelled matches.
+                postponed = str(
+                    event.get("strPostponed", "")
+                ).strip().casefold()
+
+                if postponed == "yes":
+                    continue
+
+                status = str(
+                    event.get("strStatus", "")
+                ).strip().casefold()
+
+                if status in (
+                    "postponed",
+                    "cancelled",
+                    "canceled",
+                    "abandoned"
+                ):
                     continue
 
                 home = event.get("strHomeTeam")
@@ -492,7 +654,9 @@ def get_fixtures():
                     "league": league_name,
                     "home": home,
                     "away": away,
-                    "date": event.get("dateEvent", ""),
+                    "home_id": event.get("idHomeTeam"),
+                    "away_id": event.get("idAwayTeam"),
+                    "date": date_text,
                     "league_rate": LEAGUE_RATE.get(
                         league_name, 0
                     )
@@ -503,16 +667,22 @@ def get_fixtures():
             except (ValueError, TypeError):
                 continue
 
-        print(f"Upcoming fixtures found: {league_count}")
+        if league_count:
+            leagues_with_fixtures += 1
 
-    # Remove duplicate fixtures.
+        print(
+            f"Upcoming fixtures found: {league_count}"
+        )
+
+    # Remove duplicate records.
     unique_fixtures = {}
-    
+
     for fixture in fixtures:
+
         key = (
             fixture["league"],
-            fixture["home"],
-            fixture["away"],
+            normalise_name(fixture["home"]),
+            normalise_name(fixture["away"]),
             fixture["date"]
         )
 
@@ -520,15 +690,27 @@ def get_fixtures():
 
     fixtures = list(unique_fixtures.values())
 
+    print("\n" + "=" * 55)
+    print("FIXTURE RETRIEVAL SUMMARY")
+    print("=" * 55)
+
+    print(f"Competitions monitored: {len(LEAGUES)}")
+
     print(
-        f"\nTotal unique upcoming fixtures: {len(fixtures)}"
+        f"Competitions with upcoming fixtures: "
+        f"{leagues_with_fixtures}"
+    )
+
+    print(
+        f"Total unique upcoming fixtures: "
+        f"{len(fixtures)}"
     )
 
     return fixtures
 
 
 # ============================================================
-# GENERATE TOP DRAW PREDICTIONS
+# GENERATE DRAW PREDICTIONS
 # ============================================================
 
 def generate_predictions():
@@ -541,6 +723,8 @@ def generate_predictions():
 
     results = []
 
+    skipped = 0
+
     print("\nStarting fixture analysis...")
 
     for number, fixture in enumerate(fixtures, 1):
@@ -550,24 +734,54 @@ def generate_predictions():
             f"{fixture['match']}"
         )
 
-        home_stats = get_stats(fixture["home"])
-        away_stats = get_stats(fixture["away"])
+        home_stats = get_stats(
+            fixture["home"]
+        )
+
+        away_stats = get_stats(
+            fixture["away"]
+        )
 
         if not home_stats or not away_stats:
-            print("Skipping: incomplete team statistics.")
+
+            print(
+                "Skipping: reliable statistics "
+                "not available for both teams."
+            )
+
+            skipped += 1
             continue
 
         rate = fixture["league_rate"]
 
-        final, passed, elo = screen(
+        (
+            final_score,
+            passed,
+            elo_difference,
+            poisson_draw,
+            conditions
+        ) = screen(
             home_stats,
             away_stats,
             rate
         )
 
-        print(f"League draw rate: {rate * 100:.1f}%")
-        print(f"Screening score: {final:.1f}%")
-        print(f"Conditions passed: {passed}/4")
+        print(
+            f"League draw rate: {rate * 100:.1f}%"
+        )
+
+        print(
+            f"Poisson draw estimate: "
+            f"{poisson_draw * 100:.1f}%"
+        )
+
+        print(
+            f"Screening score: {final_score:.1f}%"
+        )
+
+        print(
+            f"Conditions passed: {passed}/4"
+        )
 
         if passed == MINIMUM_PASSED_CONDITIONS:
 
@@ -575,11 +789,19 @@ def generate_predictions():
                 "match": fixture["match"],
                 "league": fixture["league"],
                 "date": fixture["date"],
-                "score": final,
-                "elo_difference": elo,
-                "league_draw_rate": rate * 100
+                "score": round(final_score, 1),
+                "elo_difference": round(
+                    elo_difference, 2
+                ),
+                "league_draw_rate": round(
+                    rate * 100, 1
+                ),
+                "poisson_draw": round(
+                    poisson_draw * 100, 1
+                )
             })
 
+    # Highest screening score first.
     results.sort(
         key=lambda item: item["score"],
         reverse=True
@@ -591,10 +813,45 @@ def generate_predictions():
     print("DRAWORACLE FINAL REPORT")
     print("=" * 55)
 
-    print(f"Competitions monitored: {len(LEAGUES)}")
-    print(f"Fixtures examined: {len(fixtures)}")
-    print(f"Qualifying matches: {len(results)}")
-    print(f"Selected matches: {len(top)}")
+    print(
+        f"Competitions monitored: {len(LEAGUES)}"
+    )
+
+    print(
+        f"Fixtures examined: {len(fixtures)}"
+    )
+
+    print(
+        f"Fixtures skipped for missing statistics: "
+        f"{skipped}"
+    )
+
+    print(
+        f"Qualifying matches: {len(results)}"
+    )
+
+    print(
+        f"Selected matches: {len(top)}"
+    )
+
+    if top:
+
+        print("\nTOP DRAW CANDIDATES")
+
+        for number, prediction in enumerate(top, 1):
+
+            print(
+                f"{number}. {prediction['match']} | "
+                f"{prediction['league']} | "
+                f"{prediction['date']} | "
+                f"Score: {prediction['score']:.1f}%"
+            )
+
+    else:
+
+        print(
+            "\nNo matches passed all four conditions."
+        )
 
     return top
 
@@ -607,16 +864,9 @@ if __name__ == "__main__":
 
     predictions = generate_predictions()
 
-    print("\nDRAWORACLE TOP PREDICTIONS")
+    print("\nDRAWORACLE TEST COMPLETE.")
 
     if not predictions:
-        print("No fixtures passed all four conditions.")
-
-    for number, prediction in enumerate(predictions, 1):
-
         print(
-            f"{number}. {prediction['match']} | "
-            f"{prediction['league']} | "
-            f"{prediction['date']} | "
-            f"Score: {prediction['score']:.1f}%"
+            "No qualifying predictions were generated."
         )
