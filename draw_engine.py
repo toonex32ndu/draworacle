@@ -50,35 +50,124 @@ def get_stats(team):
 
     try:
 
-        url = (
-            f"{BASE_URL}/eventslast.php"
+        # STEP 1: SEARCH FOR THE TEAM ID
+
+        search_url = (
+            f"{BASE_URL}/searchteams.php"
             f"?t={quote(team)}"
         )
 
-        response = requests.get(
-            url,
+        search_response = requests.get(
+            search_url,
             timeout=15
         )
 
-        response.raise_for_status()
+        search_response.raise_for_status()
 
-        data = response.json()
+        search_data = search_response.json()
 
-        if not isinstance(data, dict):
-            print(f"Invalid API response for {team}")
+        if not isinstance(search_data, dict):
+
+            print(f"Invalid team search response: {team}")
             return None
 
-        events = data.get("results") or []
-        print(f"Statistics response for {team}: {data}")
+        teams = search_data.get("teams") or []
+
+        if not isinstance(teams, list) or not teams:
+
+            print(f"Team not found: {team}")
+            return None
+
+        # Prefer an exact team-name match
+
+        matching_team = None
+
+        for item in teams:
+
+            if not isinstance(item, dict):
+                continue
+
+            team_name = (
+                item.get("strTeam") or ""
+            ).strip().casefold()
+
+            if team_name == team.strip().casefold():
+
+                matching_team = item
+                break
+
+        # Use a single result if the search returns
+        # only one possible team.
+
+        if matching_team is None and len(teams) == 1:
+
+            if isinstance(teams[0], dict):
+                matching_team = teams[0]
+
+        if matching_team is None:
+
+            print(
+                f"Could not identify an exact team match: {team}"
+            )
+
+            return None
+
+        team_id = matching_team.get("idTeam")
+
+        if not team_id:
+
+            print(f"Team ID missing for {team}")
+            return None
+
+        team_id = str(team_id)
+
+        print(
+            f"Found team ID for {team}: {team_id}"
+        )
+
+        # STEP 2: RETRIEVE RECENT MATCHES USING TEAM ID
+
+        stats_url = (
+            f"{BASE_URL}/eventslast.php"
+            f"?id={team_id}"
+        )
+
+        stats_response = requests.get(
+            stats_url,
+            timeout=15
+        )
+
+        stats_response.raise_for_status()
+
+        stats_data = stats_response.json()
+
+        if not isinstance(stats_data, dict):
+
+            print(
+                f"Invalid statistics response for {team}"
+            )
+
+            return None
+
+        events = (
+            stats_data.get("results")
+            or stats_data.get("events")
+            or []
+        )
 
         if not isinstance(events, list):
-            print(f"Unexpected statistics format for {team}")
+
+            print(
+                f"Unexpected statistics format for {team}"
+            )
+
             return None
+
+        # STEP 3: CALCULATE TEAM PERFORMANCE
 
         goals = []
         draws = 0
         wins = 0
-        games = 0
 
         for event in events[:5]:
 
@@ -88,29 +177,36 @@ def get_stats(team):
             try:
 
                 home_goals = int(
-                    event.get("intHomeScore")
+                    event["intHomeScore"]
                 )
 
                 away_goals = int(
-                    event.get("intAwayScore")
+                    event["intAwayScore"]
                 )
 
-                is_home = (
-                    event.get("strHomeTeam") == team
+                home_id = str(
+                    event.get("idHomeTeam") or ""
                 )
 
-                if is_home:
+                away_id = str(
+                    event.get("idAwayTeam") or ""
+                )
+
+                if home_id == team_id:
 
                     team_goals = home_goals
                     opponent_goals = away_goals
 
-                else:
+                elif away_id == team_id:
 
                     team_goals = away_goals
                     opponent_goals = home_goals
 
+                else:
+
+                    continue
+
                 goals.append(team_goals)
-                games += 1
 
                 if team_goals == opponent_goals:
                     draws += 1
@@ -118,13 +214,18 @@ def get_stats(team):
                 if team_goals > opponent_goals:
                     wins += 1
 
-            except (TypeError, ValueError):
+            except (KeyError, TypeError, ValueError):
 
                 continue
 
+        games = len(goals)
+
         if games == 0:
 
-            print(f"No usable statistics for {team}")
+            print(
+                f"No usable recent matches for {team}"
+            )
+
             return None
 
         return {
@@ -141,7 +242,7 @@ def get_stats(team):
 
         return None
 
-    except ValueError as error:
+    except (ValueError, AttributeError) as error:
 
         print(
             f"Invalid statistics data for {team}: {error}"
@@ -364,9 +465,20 @@ def generate_predictions():
             )
 
         )
-        print(f"Match: {fixture['match']}")
-        print(f"Screening score: {final:.1f}%")
-        print(f"Conditions passed: {passed}/4")
+
+        # DIAGNOSTIC INFORMATION
+
+        print(
+            f"Match: {fixture['match']}"
+        )
+
+        print(
+            f"Screening score: {final:.1f}%"
+        )
+
+        print(
+            f"Conditions passed: {passed}/4"
+        )
 
         if passed == 4:
 
