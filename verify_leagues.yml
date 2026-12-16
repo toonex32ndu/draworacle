@@ -1,0 +1,24 @@
+
+name: DrawOracle League Verification
+
+on:
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download repository files
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install required packages
+        run: pip install -r requirements.txt
+
+      - name: Verify available football leagues
+        run: python verify_leagues.py
