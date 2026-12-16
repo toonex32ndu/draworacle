@@ -57,23 +57,25 @@ LEAGUES = [
     (5524, "Argentina Primera C"),
     (4497, "Colombian Liga DIMAYOR"),
     (4951, "Colombian Torneo DIMAYOR"),
-    (4432, "Uruguayan Primera Division"),
+    (4627, "Chilean Primera Division"),
     (5072, "Uruguayan Segunda Division"),
 ]
 
 
 session = requests.Session()
+
 session.headers.update({
-    "User-Agent": "DrawOracle/1.1"
+    "User-Agent": "DrawOracle/1.2"
 })
 
 
 def api_get(endpoint, params):
-    """Request TheSportsDB with retries and rate-limit handling."""
+    """Request TheSportsDB with retry and rate-limit handling."""
 
     url = f"{BASE_URL}/{endpoint}"
 
     for attempt in range(4):
+
         try:
             response = session.get(
                 url,
@@ -82,6 +84,7 @@ def api_get(endpoint, params):
             )
 
             if response.status_code == 429:
+
                 retry_after = response.headers.get(
                     "Retry-After", "60"
                 )
@@ -94,29 +97,39 @@ def api_get(endpoint, params):
                 print(
                     f"Rate limited. Waiting {wait} seconds..."
                 )
+
                 time.sleep(wait)
                 continue
 
             if response.status_code >= 500:
+
                 wait = 5 * (attempt + 1)
+
                 print(
                     f"Server error. Retrying in {wait} seconds..."
                 )
+
                 time.sleep(wait)
                 continue
 
             response.raise_for_status()
+
             return response.json()
 
         except (RequestException, ValueError) as error:
+
             print(f"API request error: {error}")
 
             if attempt < 3:
+
                 wait = 5 * (attempt + 1)
+
                 print(f"Retrying in {wait} seconds...")
+
                 time.sleep(wait)
 
     print(f"Failed to retrieve {endpoint}.")
+
     return {}
 
 
@@ -139,11 +152,6 @@ def get_current_season(league_id):
 def is_current_season(season):
     """
     Reject seasons outside the current and next calendar year.
-
-    Examples accepted in 2026:
-    2026
-    2026-2027
-    2027
     """
 
     if not season:
@@ -189,13 +197,17 @@ def analyse_league(league_id, league_name):
     season = get_current_season(league_id)
 
     if not season:
+
         print("  Current season unavailable.")
+
         return None
 
     print(f"  Season: {season}")
 
     if not is_current_season(season):
+
         print("  Excluded: outdated season.")
+
         return None
 
     time.sleep(REQUEST_DELAY)
@@ -206,13 +218,16 @@ def analyse_league(league_id, league_name):
     )
 
     if not events:
+
         print("  No season events returned.")
+
         return None
 
     completed = 0
     draws = 0
 
     for event in events:
+
         home_score = event.get("intHomeScore")
         away_score = event.get("intAwayScore")
 
@@ -220,10 +235,12 @@ def analyse_league(league_id, league_name):
             continue
 
         try:
+
             home_score = int(home_score)
             away_score = int(away_score)
 
         except (TypeError, ValueError):
+
             continue
 
         completed += 1
@@ -236,10 +253,12 @@ def analyse_league(league_id, league_name):
     print(f"  Draws: {draws}")
 
     if completed < MINIMUM_MATCHES:
+
         print(
             f"  Excluded: fewer than "
             f"{MINIMUM_MATCHES} completed matches."
         )
+
         return None
 
     draw_rate = (draws / completed) * 100
@@ -283,6 +302,7 @@ def save_results(results):
         )
 
         writer.writeheader()
+
         writer.writerows(results)
 
     print(f"\nResults saved to {filename}")
@@ -291,7 +311,11 @@ def save_results(results):
 def main():
 
     print("=" * 60)
-    print("DRAWORACLE — CURRENT SEASON DRAW-RATE ANALYSIS")
+
+    print(
+        "DRAWORACLE — CURRENT SEASON DRAW-RATE ANALYSIS"
+    )
+
     print("=" * 60)
 
     print(f"Competitions to analyse: {len(LEAGUES)}")
@@ -315,11 +339,15 @@ def main():
         )
 
         if result:
+
             results.append(result)
+
         else:
+
             excluded += 1
 
         if number < len(LEAGUES):
+
             time.sleep(REQUEST_DELAY)
 
     results.sort(
@@ -332,9 +360,11 @@ def main():
     print("=" * 60)
 
     if not results:
+
         print("No competitions qualified for ranking.")
 
     else:
+
         for position, item in enumerate(
             results,
             start=1
