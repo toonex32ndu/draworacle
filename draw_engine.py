@@ -69,6 +69,7 @@ def get_stats(team):
             return None
 
         events = data.get("results") or []
+        print(f"Statistics response for {team}: {data}")
 
         if not isinstance(events, list):
             print(f"Unexpected statistics format for {team}")
