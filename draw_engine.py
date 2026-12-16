@@ -144,7 +144,7 @@ def get_fixtures():
 
         try:
             url = (
-                "https://www.thesportsdb.com/api/v1/json/3/"
+                "https://www.thesportsdb.com/api/v1/json/123/"
                 f"eventsnextleague.php?id={league_id}"
             )
 
