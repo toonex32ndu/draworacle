@@ -1,13 +1,23 @@
 
 import csv
+import re
 import time
+from datetime import datetime, timezone
+
 import requests
 from requests.exceptions import RequestException
+
+
+# ============================================================
+# DRAWORACLE — 40 LEAGUE HISTORICAL DRAW-RATE ANALYSIS
+# ============================================================
 
 API_KEY = "123"
 BASE_URL = f"https://www.thesportsdb.com/api/v1/json/{API_KEY}"
 
-# The 40 competitions already checked for API coverage.
+MINIMUM_MATCHES = 8
+REQUEST_DELAY = 2.2
+
 LEAGUES = [
     (4328, "English Premier League"),
     (4335, "Spanish La Liga"),
@@ -20,8 +30,8 @@ LEAGUES = [
     (5385, "Montenegro Second League"),
     (4692, "Slovenian 1. SNL"),
     (5313, "Slovenian 2. SNL"),
-    (4673, "Spanish Primera RFEF Group 1"),
-    (4750, "Spanish Primera RFEF Group 2"),
+    (4828, "Tunisian Ligue 1"),
+    (4899, "Chilean Primera B"),
     (4354, "Ukrainian Premier League"),
     (4677, "Ukrainian First League"),
     (4643, "Irish Premier Division"),
@@ -51,31 +61,47 @@ LEAGUES = [
     (5072, "Uruguayan Segunda Division"),
 ]
 
-# A league needs at least this many completed matches
-# before it can appear in the ranking.
-MINIMUM_MATCHES = 8
 
 session = requests.Session()
-session.headers.update({"User-Agent": "DrawOracle/1.0"})
+session.headers.update({
+    "User-Agent": "DrawOracle/1.1"
+})
 
 
 def api_get(endpoint, params):
-    """Request API data with retries and rate-limit handling."""
+    """Request TheSportsDB with retries and rate-limit handling."""
+
     url = f"{BASE_URL}/{endpoint}"
 
     for attempt in range(4):
         try:
-            response = session.get(url, params=params, timeout=30)
+            response = session.get(
+                url,
+                params=params,
+                timeout=30
+            )
 
             if response.status_code == 429:
-                wait = int(response.headers.get("Retry-After", 60))
-                print(f"Rate limited. Waiting {wait} seconds...")
+                retry_after = response.headers.get(
+                    "Retry-After", "60"
+                )
+
+                try:
+                    wait = max(5, int(retry_after))
+                except ValueError:
+                    wait = 60
+
+                print(
+                    f"Rate limited. Waiting {wait} seconds..."
+                )
                 time.sleep(wait)
                 continue
 
             if response.status_code >= 500:
                 wait = 5 * (attempt + 1)
-                print(f"Server error. Retrying in {wait} seconds...")
+                print(
+                    f"Server error. Retrying in {wait} seconds..."
+                )
                 time.sleep(wait)
                 continue
 
@@ -83,18 +109,25 @@ def api_get(endpoint, params):
             return response.json()
 
         except (RequestException, ValueError) as error:
-            wait = 5 * (attempt + 1)
-            print(f"Request problem: {error}")
+            print(f"API request error: {error}")
+
             if attempt < 3:
+                wait = 5 * (attempt + 1)
                 print(f"Retrying in {wait} seconds...")
                 time.sleep(wait)
 
+    print(f"Failed to retrieve {endpoint}.")
     return {}
 
 
 def get_current_season(league_id):
-    """Read the current season recorded for a league."""
-    data = api_get("lookupleague.php", {"id": league_id})
+    """Retrieve the current season recorded for a league."""
+
+    data = api_get(
+        "lookupleague.php",
+        {"id": league_id}
+    )
+
     leagues = data.get("leagues") or []
 
     if not leagues:
@@ -103,16 +136,54 @@ def get_current_season(league_id):
     return leagues[0].get("strCurrentSeason")
 
 
+def is_current_season(season):
+    """
+    Reject seasons outside the current and next calendar year.
+
+    Examples accepted in 2026:
+    2026
+    2026-2027
+    2027
+    """
+
+    if not season:
+        return False
+
+    years = re.findall(r"\d{4}", str(season))
+
+    if not years:
+        return False
+
+    current_year = datetime.now(timezone.utc).year
+
+    acceptable_years = {
+        str(current_year),
+        str(current_year + 1)
+    }
+
+    return any(
+        year in acceptable_years
+        for year in years
+    )
+
+
 def get_season_events(league_id, season):
-    """Retrieve the available events for a league season."""
+    """Retrieve available events for a specified season."""
+
     data = api_get(
         "eventsseason.php",
-        {"id": league_id, "s": season}
+        {
+            "id": league_id,
+            "s": season
+        }
     )
+
     return data.get("events") or []
 
 
 def analyse_league(league_id, league_name):
+    """Calculate a competition's historical draw rate."""
+
     print(f"\nAnalysing: {league_name}")
 
     season = get_current_season(league_id)
@@ -123,10 +194,16 @@ def analyse_league(league_id, league_name):
 
     print(f"  Season: {season}")
 
-    # Stay below the free API's published request rate.
-    time.sleep(2.2)
+    if not is_current_season(season):
+        print("  Excluded: outdated season.")
+        return None
 
-    events = get_season_events(league_id, season)
+    time.sleep(REQUEST_DELAY)
+
+    events = get_season_events(
+        league_id,
+        season
+    )
 
     if not events:
         print("  No season events returned.")
@@ -139,13 +216,13 @@ def analyse_league(league_id, league_name):
         home_score = event.get("intHomeScore")
         away_score = event.get("intAwayScore")
 
-        # Ignore fixtures without completed scores.
         if home_score is None or away_score is None:
             continue
 
         try:
             home_score = int(home_score)
             away_score = int(away_score)
+
         except (TypeError, ValueError):
             continue
 
@@ -160,8 +237,8 @@ def analyse_league(league_id, league_name):
 
     if completed < MINIMUM_MATCHES:
         print(
-            f"  Excluded: fewer than {MINIMUM_MATCHES} "
-            "completed matches."
+            f"  Excluded: fewer than "
+            f"{MINIMUM_MATCHES} completed matches."
         )
         return None
 
@@ -175,32 +252,75 @@ def analyse_league(league_id, league_name):
         "season": season,
         "matches": completed,
         "draws": draws,
-        "draw_rate": round(draw_rate, 2),
+        "draw_rate": round(draw_rate, 2)
     }
 
 
+def save_results(results):
+    """Save the ranking as a CSV file."""
+
+    filename = "draw_rates.csv"
+
+    columns = [
+        "league",
+        "league_id",
+        "season",
+        "matches",
+        "draws",
+        "draw_rate"
+    ]
+
+    with open(
+        filename,
+        "w",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        writer = csv.DictWriter(
+            file,
+            fieldnames=columns
+        )
+
+        writer.writeheader()
+        writer.writerows(results)
+
+    print(f"\nResults saved to {filename}")
+
+
 def main():
+
     print("=" * 60)
     print("DRAWORACLE — CURRENT SEASON DRAW-RATE ANALYSIS")
     print("=" * 60)
+
     print(f"Competitions to analyse: {len(LEAGUES)}")
     print(f"Minimum completed matches: {MINIMUM_MATCHES}")
-    print("Free API season results may contain up to 15 events.")
-    print()
+    print("Maximum free season results: 15 events")
+    print("Outdated seasons: automatically excluded")
 
     results = []
+    excluded = 0
 
-    for number, (league_id, league_name) in enumerate(LEAGUES, 1):
+    for number, (league_id, league_name) in enumerate(
+        LEAGUES,
+        start=1
+    ):
+
         print(f"\n[{number}/{len(LEAGUES)}]")
 
-        result = analyse_league(league_id, league_name)
+        result = analyse_league(
+            league_id,
+            league_name
+        )
 
         if result:
             results.append(result)
+        else:
+            excluded += 1
 
-        # Space requests to respect the free API rate limit.
         if number < len(LEAGUES):
-            time.sleep(2.2)
+            time.sleep(REQUEST_DELAY)
 
     results.sort(
         key=lambda item: item["draw_rate"],
@@ -212,9 +332,14 @@ def main():
     print("=" * 60)
 
     if not results:
-        print("No league had enough completed matches to rank.")
+        print("No competitions qualified for ranking.")
+
     else:
-        for position, item in enumerate(results, 1):
+        for position, item in enumerate(
+            results,
+            start=1
+        ):
+
             print(
                 f"{position:2}. {item['league']} | "
                 f"{item['draw_rate']:.1f}% | "
@@ -222,29 +347,17 @@ def main():
                 f"Season: {item['season']}"
             )
 
-    # Save the results for later review.
-    with open(
-        "draw_rates.csv",
-        "w",
-        newline="",
-        encoding="utf-8"
-    ) as file:
-        columns = [
-            "league",
-            "league_id",
-            "season",
-            "matches",
-            "draws",
-            "draw_rate",
-        ]
+    save_results(results)
 
-        writer = csv.DictWriter(file, fieldnames=columns)
-        writer.writeheader()
-        writer.writerows(results)
+    print("\n" + "=" * 60)
+    print("ANALYSIS SUMMARY")
+    print("=" * 60)
 
-    print("\nAnalysis complete.")
+    print(f"Competitions checked: {len(LEAGUES)}")
     print(f"Competitions ranked: {len(results)}")
-    print("Results saved to draw_rates.csv")
+    print(f"Competitions excluded: {excluded}")
+
+    print("\nDrawOracle analysis complete.")
 
 
 if __name__ == "__main__":
