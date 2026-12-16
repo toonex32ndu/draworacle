@@ -1,11 +1,11 @@
 
-name: DrawOracle Email Test
+name: DrawOracle Prediction and Email
 
 on:
   workflow_dispatch:
 
 jobs:
-  send-test-email:
+  draworacle:
     runs-on: ubuntu-latest
 
     steps:
@@ -17,7 +17,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Send test email
+      - name: Install required packages
+        run: pip install -r requirements.txt
+
+      - name: Generate predictions and send email
         run: python send_email.py
         env:
           MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
