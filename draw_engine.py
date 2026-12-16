@@ -363,6 +363,9 @@ def generate_predictions():
             )
 
         )
+        print(f"Match: {fixture['match']}")
+        print(f"Screening score: {final:.1f}%")
+        print(f"Conditions passed: {passed}/4")
 
         if passed == 4:
 
