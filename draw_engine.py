@@ -39,8 +39,13 @@ def get_stats(team):
         data = response.json()
         events = data.get("results", []) or []
 
-        if not events:
-            return None
+if not isinstance(events, list):
+    print(f"Unexpected statistics response for {team}: {data}")
+    return None
+
+if not events:
+    print(f"No recent match records found for {team}")
+    return None
 
         goals = []
         draws = 0
