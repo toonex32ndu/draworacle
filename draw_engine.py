@@ -54,10 +54,10 @@ if not events:
 
         for event in events[:5]:
 
-    if not isinstance(event, dict):
-        continue
+            if not isinstance(event, dict):
+                continue
 
-    try:
+            try:
                 home_goals = int(event.get("intHomeScore"))
                 away_goals = int(event.get("intAwayScore"))
 
