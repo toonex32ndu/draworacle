@@ -1,5 +1,6 @@
 
 import math
+import time
 import requests
 
 from datetime import datetime
@@ -7,7 +8,7 @@ from urllib.parse import quote
 
 
 # ==========================================
-# DRAWORACLE FOOTBALL PREDICTION ENGINE
+# DRAWORACLE CONFIGURATION
 # ==========================================
 
 API_KEY = "123"
@@ -28,6 +29,101 @@ LEAGUE_RATE = {
     "Serie A": 0.27
 }
 
+REQUEST_DELAY_SECONDS = 2
+
+MAX_RETRIES = 4
+
+SESSION = requests.Session()
+
+_last_request_time = None
+
+# Caches are retained during one prediction run.
+TEAM_ID_CACHE = {}
+STATS_CACHE = {}
+
+
+# ==========================================
+# API REQUEST HANDLING
+# ==========================================
+
+def api_get_json(url):
+
+    global _last_request_time
+
+    for attempt in range(MAX_RETRIES):
+
+        # Space out API requests.
+        if _last_request_time is not None:
+
+            elapsed = (
+                time.monotonic()
+                - _last_request_time
+            )
+
+            remaining = (
+                REQUEST_DELAY_SECONDS - elapsed
+            )
+
+            if remaining > 0:
+                time.sleep(remaining)
+
+        try:
+
+            response = SESSION.get(
+                url,
+                timeout=20
+            )
+
+            _last_request_time = time.monotonic()
+
+            # Retry temporary server and rate-limit errors.
+            if response.status_code == 429 or response.status_code >= 500:
+
+                if attempt == MAX_RETRIES - 1:
+                    response.raise_for_status()
+
+                retry_after = response.headers.get(
+                    "Retry-After"
+                )
+
+                try:
+                    wait_time = float(retry_after)
+                except (TypeError, ValueError):
+                    wait_time = 5 * (2 ** attempt)
+
+                wait_time = max(
+                    wait_time,
+                    5 * (2 ** attempt)
+                )
+
+                print(
+                    f"API temporarily unavailable. "
+                    f"Retry {attempt + 1}/{MAX_RETRIES} "
+                    f"in {wait_time:.0f} seconds."
+                )
+
+                time.sleep(wait_time)
+
+                continue
+
+            response.raise_for_status()
+
+            return response.json()
+
+        except requests.RequestException as error:
+
+            if attempt == MAX_RETRIES - 1:
+                raise
+
+            print(
+                f"API request failed: {error}. "
+                f"Retrying..."
+            )
+
+            time.sleep(5 * (2 ** attempt))
+
+    raise RuntimeError("API request failed after all retries.")
+
 
 # ==========================================
 # POISSON PROBABILITY
@@ -43,42 +139,34 @@ def poisson_p(k, lam):
 
 
 # ==========================================
-# RETRIEVE TEAM STATISTICS
+# RETRIEVE TEAM ID
 # ==========================================
 
-def get_stats(team):
+def get_team_id(team):
+
+    if team in TEAM_ID_CACHE:
+
+        print(f"Using cached team ID for {team}")
+
+        return TEAM_ID_CACHE[team]
 
     try:
-
-        # STEP 1: SEARCH FOR THE TEAM ID
 
         search_url = (
             f"{BASE_URL}/searchteams.php"
             f"?t={quote(team)}"
         )
 
-        search_response = requests.get(
-            search_url,
-            timeout=15
-        )
-
-        search_response.raise_for_status()
-
-        search_data = search_response.json()
+        search_data = api_get_json(search_url)
 
         if not isinstance(search_data, dict):
-
-            print(f"Invalid team search response: {team}")
             return None
 
         teams = search_data.get("teams") or []
 
         if not isinstance(teams, list) or not teams:
-
             print(f"Team not found: {team}")
             return None
-
-        # Prefer an exact team-name match
 
         matching_team = None
 
@@ -96,9 +184,6 @@ def get_stats(team):
                 matching_team = item
                 break
 
-        # Use a single result if the search returns
-        # only one possible team.
-
         if matching_team is None and len(teams) == 1:
 
             if isinstance(teams[0], dict):
@@ -107,7 +192,7 @@ def get_stats(team):
         if matching_team is None:
 
             print(
-                f"Could not identify an exact team match: {team}"
+                f"Could not identify exact team: {team}"
             )
 
             return None
@@ -115,31 +200,62 @@ def get_stats(team):
         team_id = matching_team.get("idTeam")
 
         if not team_id:
-
-            print(f"Team ID missing for {team}")
             return None
 
         team_id = str(team_id)
+
+        TEAM_ID_CACHE[team] = team_id
 
         print(
             f"Found team ID for {team}: {team_id}"
         )
 
-        # STEP 2: RETRIEVE RECENT MATCHES USING TEAM ID
+        return team_id
+
+    except requests.RequestException as error:
+
+        print(
+            f"Team search error for {team}: {error}"
+        )
+
+        return None
+
+    except (ValueError, AttributeError) as error:
+
+        print(
+            f"Invalid team search data for {team}: {error}"
+        )
+
+        return None
+
+
+# ==========================================
+# RETRIEVE TEAM STATISTICS
+# ==========================================
+
+def get_stats(team):
+
+    if team in STATS_CACHE:
+
+        print(f"Using cached statistics for {team}")
+
+        return STATS_CACHE[team]
+
+    try:
+
+        team_id = get_team_id(team)
+
+        if not team_id:
+
+            STATS_CACHE[team] = None
+            return None
 
         stats_url = (
             f"{BASE_URL}/eventslast.php"
             f"?id={team_id}"
         )
 
-        stats_response = requests.get(
-            stats_url,
-            timeout=15
-        )
-
-        stats_response.raise_for_status()
-
-        stats_data = stats_response.json()
+        stats_data = api_get_json(stats_url)
 
         if not isinstance(stats_data, dict):
 
@@ -147,6 +263,7 @@ def get_stats(team):
                 f"Invalid statistics response for {team}"
             )
 
+            STATS_CACHE[team] = None
             return None
 
         events = (
@@ -161,9 +278,8 @@ def get_stats(team):
                 f"Unexpected statistics format for {team}"
             )
 
+            STATS_CACHE[team] = None
             return None
-
-        # STEP 3: CALCULATE TEAM PERFORMANCE
 
         goals = []
         draws = 0
@@ -226,13 +342,18 @@ def get_stats(team):
                 f"No usable recent matches for {team}"
             )
 
+            STATS_CACHE[team] = None
             return None
 
-        return {
+        statistics = {
             "avg": sum(goals) / games,
             "draw": draws / games,
             "win": wins / games
         }
+
+        STATS_CACHE[team] = statistics
+
+        return statistics
 
     except requests.RequestException as error:
 
@@ -316,7 +437,7 @@ def screen(home_stats, away_stats, rate):
 
 
 # ==========================================
-# RETRIEVE UPCOMING FOOTBALL FIXTURES
+# RETRIEVE UPCOMING FIXTURES
 # ==========================================
 
 def get_fixtures():
@@ -332,31 +453,14 @@ def get_fixtures():
                 f"?id={league_id}"
             )
 
-            response = requests.get(
-                url,
-                timeout=20
-            )
-
-            response.raise_for_status()
-
-            data = response.json()
+            data = api_get_json(url)
 
             if not isinstance(data, dict):
-
-                print(
-                    f"Invalid fixture response for {league}"
-                )
-
                 continue
 
             events = data.get("events") or []
 
             if not isinstance(events, list):
-
-                print(
-                    f"Unexpected fixture format for {league}"
-                )
-
                 continue
 
             for event in events:
@@ -466,8 +570,6 @@ def generate_predictions():
 
         )
 
-        # DIAGNOSTIC INFORMATION
-
         print(
             f"Match: {fixture['match']}"
         )
@@ -497,11 +599,8 @@ def generate_predictions():
             })
 
     results.sort(
-
         key=lambda item: item["score"],
-
         reverse=True
-
     )
 
     top = results[:10]
