@@ -29,7 +29,7 @@ def poisson_p(k, lam):
 def get_stats(team):
     try:
         url = (
-            "https://www.thesportsdb.com/api/v1/json/3/"
+            "https://www.thesportsdb.com/api/v1/json/123/"
             f"eventslast.php?t={team.replace(' ', '%20')}"
         )
 
