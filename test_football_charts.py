@@ -8,7 +8,7 @@ BASE_URL = "https://api.football-charts.com/api/v1"
 
 def main():
     if not API_KEY:
-        print("ERROR: FOOTBALL_CHARTS_API_KEY is missing.")
+        print("ERROR: API key is missing.")
         return
 
     url = f"{BASE_URL}/leagues/"
@@ -19,7 +19,7 @@ def main():
     }
 
     print("=" * 65)
-    print("DRAWORACLE - FOOTBALL CHARTS CONNECTION TEST")
+    print("DRAWORACLE - FOOTBALL CHARTS LEAGUE AUDIT")
     print("=" * 65)
 
     try:
@@ -31,77 +31,38 @@ def main():
 
         print("HTTP status:", response.status_code)
 
-        if response.status_code != 200:
-            print("API request failed.")
-            print("Response:", response.text[:1000])
-            return
-
+        response.raise_for_status()
         data = response.json()
 
-        print("Connection successful!")
-        print("Response type:", type(data).__name__)
+        print("\nSEASON WINDOW:")
+        print(json.dumps(data.get("season_window"), indent=2))
 
-        if isinstance(data, dict):
-            print("Top-level fields:", list(data.keys()))
+        leagues = data.get("leagues", [])
 
-        print("\nLEAGUE CATALOGUE")
+        print("\nTOTAL LEAGUES:", data.get("count"))
+        print("RECORDS RETURNED:", len(leagues))
+
+        print("\nLEAGUE RECORD STRUCTURE:")
+        if leagues:
+            print(json.dumps(leagues[0], indent=2))
+        else:
+            print("No league records returned.")
+
+        print("\nCOMPLETE LEAGUE CATALOGUE")
         print("-" * 65)
 
-        def inspect(obj, depth=0):
-            if depth > 5:
-                return
+        for index, league in enumerate(leagues, start=1):
+            if isinstance(league, dict):
+                print(f"\n{index}. {json.dumps(league)}")
+            else:
+                print(f"\n{index}. {league}")
 
-            if isinstance(obj, dict):
-                keys = {str(k).lower(): k for k in obj}
-
-                code_key = next(
-                    (keys[k] for k in ("code", "slug", "league_code")
-                     if k in keys),
-                    None
-                )
-
-                name_key = next(
-                    (keys[k] for k in ("name", "league_name", "title")
-                     if k in keys),
-                    None
-                )
-
-                if code_key and name_key:
-                    print(
-                        "League:",
-                        obj.get(name_key),
-                        "| Code:",
-                        obj.get(code_key)
-                    )
-
-                    for key in obj:
-                        if "season" in str(key).lower():
-                            print("  ", key, ":", obj[key])
-
-                for value in obj.values():
-                    if isinstance(value, (dict, list)):
-                        inspect(value, depth + 1)
-
-            elif isinstance(obj, list):
-                for item in obj:
-                    inspect(item, depth + 1)
-
-        inspect(data)
-
-        print("\nRaw response structure:")
-        if isinstance(data, dict):
-            print("Fields:", list(data.keys()))
-        elif isinstance(data, list):
-            print("Number of records:", len(data))
-            if data:
-                print("First record:", json.dumps(data[0], indent=2))
-
-        print("\nFootball Charts API test completed.")
+        print("\nLEAGUE AUDIT COMPLETED.")
 
     except requests.RequestException as error:
-        print("Connection error:", str(error))
+        print("API request failed:", error)
     except ValueError:
-        print("The API response was not valid JSON.")
+        print("Invalid JSON response.")
 
 if __name__ == "__main__":
     main()
