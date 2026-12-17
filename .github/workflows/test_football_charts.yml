@@ -2,7 +2,7 @@
 name: Test Football Charts API
 
 on:
-  workflow_dispatch:
+  workflow_dispatch
 
 jobs:
   test-api:
@@ -17,10 +17,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install requests
+      - name: Install dependencies
         run: pip install requests
 
-      - name: Test Football Charts connection
+      - name: Test Football Charts league catalogue
         env:
           FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
         run: python test_football_charts.py
+
+      - name: Test Football Charts historical results
+        env:
+          FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
+        run: python test_football_results.py
