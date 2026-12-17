@@ -21,6 +21,8 @@ DAYS_AHEAD = 4
 MAX_PREDICTIONS = 10
 MINIMUM_PASSED_CONDITIONS = 4
 RECENT_MATCH_LIMIT = 5
+MIN_TEAM_MATCHES = 3
+SEASON_FALLBACK_ENABLED = True
 
 REQUEST_TIMEOUT = 25
 REQUEST_DELAY = 2
@@ -32,6 +34,8 @@ last_request_time = 0
 
 team_id_cache = {}
 team_stats_cache = {}
+league_season_cache = {}
+league_current_season_cache = {}
 
 
 # ============================================================
@@ -322,39 +326,215 @@ def get_team_id(team):
 
 
 # ============================================================
-# RECENT TEAM STATISTICS
+# LEAGUE SEASON DATA
 # ============================================================
 
-def get_stats(team):
+def get_current_season(league_id, league_name):
 
-    team_id = get_team_id(team)
+    league_key = str(league_id)
 
-    if not team_id:
-        return None
-
-    if team_id in team_stats_cache:
-        return team_stats_cache[team_id]
+    if league_key in league_current_season_cache:
+        return league_current_season_cache[league_key]
 
     data = api_request(
-        "eventslast.php",
-        {"id": team_id}
+        "lookupleague.php",
+        {"id": league_id}
     )
 
-    events = (
-        data.get("results")
-        or data.get("events")
-        or []
-    )
+    leagues = data.get("leagues") or []
 
-    if not isinstance(events, list) or not events:
-
+    if not isinstance(leagues, list) or not leagues:
         print(
-            f"No recent match records for {team}"
+            f"Could not identify current season for "
+            f"{league_name}."
         )
-
+        league_current_season_cache[league_key] = None
         return None
 
+    current_season = leagues[0].get("strCurrentSeason")
+
+    if not current_season:
+        print(
+            f"Current season is missing for {league_name}."
+        )
+        league_current_season_cache[league_key] = None
+        return None
+
+    current_season = str(current_season).strip()
+    league_current_season_cache[league_key] = current_season
+
+    print(
+        f"Current season for {league_name}: {current_season}"
+    )
+
+    return current_season
+
+
+def get_previous_season(current_season):
+
+    season = str(current_season).strip()
+
+    # Example: 2026-2027 becomes 2025-2026.
+    if "-" in season:
+        parts = season.split("-")
+
+        if len(parts) == 2 and all(
+            part.isdigit() for part in parts
+        ):
+            start_year = int(parts[0])
+            end_year = int(parts[1])
+
+            return (
+                f"{start_year - 1}-"
+                f"{end_year - 1}"
+            )
+
+    # Example: 2026 becomes 2025.
+    if season.isdigit() and len(season) == 4:
+        return str(int(season) - 1)
+
+    return None
+
+
+def get_league_season_events(league_id, league_name, season):
+
+    cache_key = (str(league_id), str(season))
+
+    if cache_key in league_season_cache:
+        return league_season_cache[cache_key]
+
+    data = api_request(
+        "eventsseason.php",
+        {
+            "id": league_id,
+            "s": season
+        }
+    )
+
+    events = data.get("events") or []
+
+    if not isinstance(events, list):
+        events = []
+
+    league_season_cache[cache_key] = events
+
+    print(
+        f"Season records retrieved for {league_name} "
+        f"({season}): {len(events)}"
+    )
+
+    return events
+
+
+def get_team_season_matches(
+    team,
+    team_id,
+    league_id,
+    league_name
+):
+
+    current_season = get_current_season(
+        league_id,
+        league_name
+    )
+
+    if not current_season:
+        return []
+
+    events = get_league_season_events(
+        league_id,
+        league_name,
+        current_season
+    )
+
+    matches = extract_team_matches(
+        events,
+        team,
+        team_id
+    )
+
+    # The free API limits season schedules to 15 records.
+    # If the current-season sample is too small, add the
+    # previous season once, then retain the latest five games.
+    if (
+        len(matches) < MIN_TEAM_MATCHES
+        and SEASON_FALLBACK_ENABLED
+    ):
+
+        previous_season = get_previous_season(
+            current_season
+        )
+
+        if previous_season:
+            previous_events = get_league_season_events(
+                league_id,
+                league_name,
+                previous_season
+            )
+
+            previous_matches = extract_team_matches(
+                previous_events,
+                team,
+                team_id
+            )
+
+            matches.extend(previous_matches)
+
+    # Remove duplicate events using event ID where possible.
+    unique = {}
+
+    for match in matches:
+        key = (
+            match.get("event_id")
+            or (
+                match["date"],
+                match["home"],
+                match["away"]
+            )
+        )
+        unique[key] = match
+
+    matches = list(unique.values())
+
+    matches.sort(
+        key=lambda item: item["date"],
+        reverse=True
+    )
+
+    return matches
+
+
+# ============================================================
+# EXTRACT COMPLETED MATCHES FOR ONE TEAM
+# ============================================================
+
+def extract_team_matches(events, team, team_id):
+
+    if not isinstance(events, list):
+        return []
+
+    team_id = str(team_id or "")
+    requested_name = normalise_name(team)
+    today = datetime.now(timezone.utc).date()
+
     valid_matches = []
+
+    unfinished_statuses = {
+        "not started",
+        "scheduled",
+        "postponed",
+        "cancelled",
+        "canceled",
+        "abandoned",
+        "live",
+        "in progress",
+        "1h",
+        "2h",
+        "ht",
+        "half time",
+        "extra time",
+        "penalties"
+    }
 
     for event in events:
 
@@ -372,64 +552,139 @@ def get_stats(team):
         if home_score is None or away_score is None:
             continue
 
-        # Confirm that the requested team actually
-        # participated in this event.
+        date_text = str(
+            event.get("dateEvent") or ""
+        ).strip()
+
+        try:
+            match_date = datetime.strptime(
+                date_text,
+                "%Y-%m-%d"
+            ).date()
+        except ValueError:
+            continue
+
+        # Never use a future fixture as a completed result.
+        if match_date > today:
+            continue
+
+        status = str(
+            event.get("strStatus") or ""
+        ).strip().casefold()
+
+        if status in unfinished_statuses:
+            continue
+
         home_id = str(event.get("idHomeTeam") or "")
         away_id = str(event.get("idAwayTeam") or "")
 
-        if home_id == team_id:
+        home_name = str(
+            event.get("strHomeTeam") or ""
+        )
+
+        away_name = str(
+            event.get("strAwayTeam") or ""
+        )
+
+        if team_id and home_id == team_id:
             team_goals = home_score
             opponent_goals = away_score
 
-        elif away_id == team_id:
+        elif team_id and away_id == team_id:
             team_goals = away_score
             opponent_goals = home_score
 
         else:
-            # Fallback for records without usable IDs.
-            home_name = event.get("strHomeTeam", "")
-            away_name = event.get("strAwayTeam", "")
-
-            if normalise_name(home_name) == normalise_name(team):
+            # Name fallback is used only when the API does not
+            # provide a matching team ID.
+            if (
+                not home_id
+                and normalise_name(home_name) == requested_name
+            ):
                 team_goals = home_score
                 opponent_goals = away_score
 
-            elif normalise_name(away_name) == normalise_name(team):
+            elif (
+                not away_id
+                and normalise_name(away_name) == requested_name
+            ):
                 team_goals = away_score
                 opponent_goals = home_score
 
             else:
-                # Do not accidentally count another team's match.
                 continue
 
-        match_date = event.get("dateEvent") or ""
-
         valid_matches.append({
-            "date": match_date,
+            "event_id": str(event.get("idEvent") or ""),
+            "date": date_text,
+            "home": normalise_name(home_name),
+            "away": normalise_name(away_name),
             "goals": team_goals,
             "opponent_goals": opponent_goals
         })
 
-    if not valid_matches:
+    return valid_matches
 
+
+# ============================================================
+# RECENT TEAM STATISTICS
+# ============================================================
+
+def get_stats(
+    team,
+    team_id,
+    league_id,
+    league_name
+):
+
+    if not team_id:
+        team_id = get_team_id(team)
+
+    if not team_id:
         print(
-            f"No usable completed matches for {team}"
+            f"Cannot retrieve statistics: team ID missing "
+            f"for {team}."
         )
-
         return None
 
-    # Most recent matches first.
-    valid_matches.sort(
-        key=lambda item: item["date"],
-        reverse=True
+    cache_key = (
+        str(league_id),
+        str(team_id)
     )
 
-    recent = valid_matches[:RECENT_MATCH_LIMIT]
+    if cache_key in team_stats_cache:
+        return team_stats_cache[cache_key]
 
+    matches = get_team_season_matches(
+        team,
+        team_id,
+        league_id,
+        league_name
+    )
+
+    if len(matches) < MIN_TEAM_MATCHES:
+        print(
+            f"Insufficient statistics for {team}: "
+            f"{len(matches)} valid completed match(es); "
+            f"minimum required is {MIN_TEAM_MATCHES}."
+        )
+        return None
+
+    recent = matches[:RECENT_MATCH_LIMIT]
     games = len(recent)
+
+    if games < MIN_TEAM_MATCHES:
+        print(
+            f"Skipping {team}: only {games} usable match(es)."
+        )
+        return None
 
     total_goals = sum(
         match["goals"] for match in recent
+    )
+
+    total_conceded = sum(
+        match["opponent_goals"] for match in recent
     )
 
     draws = sum(
@@ -444,18 +699,23 @@ def get_stats(team):
 
     stats = {
         "avg": total_goals / games,
+        "avg_conceded": total_conceded / games,
         "draw": draws / games,
         "win": wins / games,
-        "games": games
+        "games": games,
+        "matches_used": games,
+        "latest_match_date": recent[0]["date"]
     }
 
-    team_stats_cache[team_id] = stats
+    team_stats_cache[cache_key] = stats
 
     print(
         f"Statistics for {team}: "
-        f"{games} matches, "
-        f"average goals {stats['avg']:.2f}, "
-        f"draw rate {stats['draw'] * 100:.1f}%"
+        f"{games} matches used, "
+        f"average goals scored {stats['avg']:.2f}, "
+        f"average conceded {stats['avg_conceded']:.2f}, "
+        f"draw rate {stats['draw'] * 100:.1f}%, "
+        f"win rate {stats['win'] * 100:.1f}%"
     )
 
     return stats
@@ -652,6 +912,7 @@ def get_fixtures():
                 fixtures.append({
                     "match": f"{home} vs {away}",
                     "league": league_name,
+                    "league_id": league_id,
                     "home": home,
                     "away": away,
                     "home_id": event.get("idHomeTeam"),
@@ -735,11 +996,17 @@ def generate_predictions():
         )
 
         home_stats = get_stats(
-            fixture["home"]
+            fixture["home"],
+            fixture.get("home_id"),
+            fixture["league_id"],
+            fixture["league"]
         )
 
         away_stats = get_stats(
-            fixture["away"]
+            fixture["away"],
+            fixture.get("away_id"),
+            fixture["league_id"],
+            fixture["league"]
         )
 
         if not home_stats or not away_stats:
@@ -824,6 +1091,11 @@ def generate_predictions():
     print(
         f"Fixtures skipped for missing statistics: "
         f"{skipped}"
+    )
+
+    print(
+        f"Minimum valid matches required per team: "
+        f"{MIN_TEAM_MATCHES}"
     )
 
     print(
