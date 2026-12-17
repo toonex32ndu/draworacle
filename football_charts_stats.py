@@ -17,16 +17,30 @@ from collections import defaultdict
 API_KEY = os.getenv("FOOTBALL_CHARTS_API_KEY")
 BASE_URL = "https://api.football-charts.com/api/v1"
 
-REQUEST_TIMEOUT = 30
-REQUEST_RETRIES = 5
-
-# Minimum delay between API requests.
+# STRICT REQUEST LIMITS
+REQUEST_TIMEOUT = (4, 8)
+REQUEST_RETRIES = 2
 MIN_REQUEST_INTERVAL = 1.1
+MAX_RETRY_WAIT = 5
 
-# Maximum wait between retries.
-MAX_RETRY_WAIT = 120
+# Maximum total execution time for this script.
+MAX_RUNTIME_SECONDS = 480
 
 RECENT_MATCH_LIMIT = 10
+
+START_TIME = time.monotonic()
+LAST_REQUEST_TIME = 0.0
+
+SESSION = requests.Session()
+
+SESSION.headers.update({
+    "Authorization": f"Bearer {API_KEY}" if API_KEY else "",
+    "Accept": "application/json",
+    "User-Agent": "DrawOracle/3.0"
+})
+
+LEAGUE_CACHE = {}
+
 
 # ============================================================
 # SUPPORTED LEAGUES
@@ -48,7 +62,6 @@ LEAGUES = [
     ("Algerian Ligue 1", "algir1"),
 ]
 
-# Competitions using calendar-year seasons.
 CALENDAR_YEAR_LEAGUES = {
     "ireland1",
     "ireland2",
@@ -56,21 +69,25 @@ CALENDAR_YEAR_LEAGUES = {
     "korea2",
 }
 
+
 # ============================================================
-# SESSION AND CACHE
+# EXECUTION TIME CONTROL
 # ============================================================
 
-SESSION = requests.Session()
+def check_runtime():
+    elapsed = time.monotonic() - START_TIME
 
-SESSION.headers.update({
-    "Authorization": f"Bearer {API_KEY}" if API_KEY else "",
-    "Accept": "application/json",
-    "User-Agent": "DrawOracle/2.0"
-})
+    if elapsed >= MAX_RUNTIME_SECONDS:
+        raise TimeoutError(
+            "Maximum Football Charts execution time reached."
+        )
 
-LEAGUE_CACHE = {}
 
-LAST_REQUEST_TIME = 0.0
+def remaining_runtime():
+    return max(
+        0,
+        MAX_RUNTIME_SECONDS - (time.monotonic() - START_TIME)
+    )
 
 
 # ============================================================
@@ -78,16 +95,18 @@ LAST_REQUEST_TIME = 0.0
 # ============================================================
 
 def wait_before_request():
-    """Maintain a minimum interval between API requests."""
 
     global LAST_REQUEST_TIME
 
-    elapsed = time.monotonic() - LAST_REQUEST_TIME
+    check_runtime()
 
+    elapsed = time.monotonic() - LAST_REQUEST_TIME
     remaining = MIN_REQUEST_INTERVAL - elapsed
 
     if remaining > 0:
-        time.sleep(remaining)
+        time.sleep(min(remaining, remaining_runtime()))
+
+    check_runtime()
 
     LAST_REQUEST_TIME = time.monotonic()
 
@@ -96,24 +115,17 @@ def wait_before_request():
 # RETRY-AFTER HANDLING
 # ============================================================
 
-def get_retry_after(response, attempt):
-    """
-    Read Retry-After from the server.
-
-    Supports both:
-    - Seconds
-    - HTTP date values
-    """
+def get_retry_after(response):
 
     header = response.headers.get("Retry-After")
 
     if header:
+
         try:
-            return min(
-                max(float(header), 1),
-                MAX_RETRY_WAIT
-            )
+            return min(max(float(header), 1), MAX_RETRY_WAIT)
+
         except (ValueError, TypeError):
+
             try:
                 retry_date = parsedate_to_datetime(header)
 
@@ -126,19 +138,12 @@ def get_retry_after(response, attempt):
                     retry_date - datetime.now(timezone.utc)
                 ).total_seconds()
 
-                return min(
-                    max(seconds, 1),
-                    MAX_RETRY_WAIT
-                )
+                return min(max(seconds, 1), MAX_RETRY_WAIT)
 
             except (TypeError, ValueError, OverflowError):
                 pass
 
-    # Exponential backoff when the server gives no instruction.
-    return min(
-        15 * (2 ** (attempt - 1)),
-        MAX_RETRY_WAIT
-    )
+    return 3
 
 
 # ============================================================
@@ -146,59 +151,48 @@ def get_retry_after(response, attempt):
 # ============================================================
 
 def api_get(url, params=None):
-    """
-    Retrieve API data with:
-    - Request pacing
-    - Exponential backoff
-    - Retry-After support
-    - Temporary server-error recovery
-    """
 
     for attempt in range(1, REQUEST_RETRIES + 1):
 
+        check_runtime()
         wait_before_request()
 
         try:
+
+            timeout = (
+                min(REQUEST_TIMEOUT[0], remaining_runtime()),
+                min(REQUEST_TIMEOUT[1], remaining_runtime())
+            )
+
             response = SESSION.get(
                 url,
                 params=params,
-                timeout=REQUEST_TIMEOUT
+                timeout=timeout
             )
 
+            # Do not repeatedly attack a rate-limited API.
+            # TheSportsDB can provide fallback statistics.
             if response.status_code == 429:
 
-                wait_time = get_retry_after(
-                    response,
-                    attempt
-                )
-
                 print(
-                    f"Rate limit reached. "
-                    f"Attempt {attempt}/{REQUEST_RETRIES}. "
-                    f"Waiting {wait_time:.0f} seconds..."
+                    "Football Charts rate limit reached. "
+                    "Skipping this request for fallback."
                 )
 
-                if attempt < REQUEST_RETRIES:
-                    time.sleep(wait_time)
-
-                continue
+                return None
 
             if response.status_code in (500, 502, 503, 504):
 
-                wait_time = min(
-                    5 * (2 ** (attempt - 1)),
-                    MAX_RETRY_WAIT
-                )
-
                 print(
-                    f"Server error {response.status_code}. "
-                    f"Waiting {wait_time} seconds..."
+                    f"Server error {response.status_code} "
+                    f"on attempt {attempt}/{REQUEST_RETRIES}."
                 )
 
                 if attempt < REQUEST_RETRIES:
-                    time.sleep(wait_time)
+                    time.sleep(min(3, remaining_runtime()))
+                    continue
 
-                continue
+                return None
 
             response.raise_for_status()
 
@@ -206,22 +200,19 @@ def api_get(url, params=None):
                 return response.json()
 
             except ValueError:
-                print("Invalid JSON response received.")
+                print("Invalid JSON response.")
                 return None
 
         except requests.Timeout:
 
             print(
-                f"Request timed out "
+                f"Request timeout "
                 f"({attempt}/{REQUEST_RETRIES})."
             )
 
         except requests.ConnectionError as error:
 
-            print(
-                f"Connection error "
-                f"({attempt}/{REQUEST_RETRIES}): {error}"
-            )
+            print("Connection error:", error)
 
         except requests.HTTPError as error:
 
@@ -230,28 +221,17 @@ def api_get(url, params=None):
 
         except requests.RequestException as error:
 
-            print(
-                f"Request error "
-                f"({attempt}/{REQUEST_RETRIES}): {error}"
-            )
-
+            print("Request error:", error)
             return None
 
         if attempt < REQUEST_RETRIES:
 
-            wait_time = min(
-                5 * (2 ** (attempt - 1)),
-                MAX_RETRY_WAIT
-            )
+            wait_time = min(3, remaining_runtime())
 
-            print(
-                f"Retrying in {wait_time} seconds..."
-            )
-
+            print(f"Retrying in {wait_time:.0f} seconds...")
             time.sleep(wait_time)
 
-    print("API request failed after all retry attempts.")
-
+    print("Request abandoned after maximum attempts.")
     return None
 
 
@@ -260,13 +240,6 @@ def api_get(url, params=None):
 # ============================================================
 
 def fallback_season(league_code):
-    """
-    Estimate the current season format if the table
-    endpoint is temporarily unavailable.
-
-    The fallback is only a season-format estimate.
-    Results must still be retrieved successfully.
-    """
 
     current_year = date.today().year
 
@@ -277,18 +250,15 @@ def fallback_season(league_code):
 
 
 def extract_season(data):
-    """Extract a season from the API response."""
 
     if not isinstance(data, dict):
         return None
 
-    possible_fields = [
+    for field in (
         "season",
         "current_season",
         "currentSeason"
-    ]
-
-    for field in possible_fields:
+    ):
 
         value = data.get(field)
 
@@ -299,7 +269,6 @@ def extract_season(data):
 
 
 def get_current_season(league_code):
-    """Retrieve the season from the league table endpoint."""
 
     url = f"{BASE_URL}/leagues/{league_code}/table/"
 
@@ -308,16 +277,12 @@ def get_current_season(league_code):
     season = extract_season(data)
 
     if season:
-        print("Season identified by league table:", season)
+        print("Season identified:", season)
         return season
 
-    # Do not abandon the league immediately.
     season = fallback_season(league_code)
 
-    print(
-        "League table season unavailable. "
-        f"Trying season-format fallback: {season}"
-    )
+    print("Using season-format fallback:", season)
 
     return season
 
@@ -327,7 +292,6 @@ def get_current_season(league_code):
 # ============================================================
 
 def extract_score(score):
-    """Extract valid full-time football scores."""
 
     if not isinstance(score, str):
         return None
@@ -351,7 +315,6 @@ def extract_score(score):
 # ============================================================
 
 def validate_match(match):
-    """Validate and standardise completed match records."""
 
     if not isinstance(match, dict):
         return None
@@ -379,12 +342,12 @@ def validate_match(match):
         return None
 
     try:
+
         parsed_date = date.fromisoformat(match_date)
 
     except ValueError:
         return None
 
-    # Exclude future-dated matches.
     if parsed_date > date.today():
         return None
 
@@ -408,15 +371,11 @@ def validate_match(match):
 # ============================================================
 
 def fetch_league_results(league_name, league_code):
-    """
-    Retrieve and validate current-season match results.
-
-    Successful results are cached to avoid duplicate requests.
-    """
 
     if league_code in LEAGUE_CACHE:
-        print("Using cached results.")
         return LEAGUE_CACHE[league_code]
+
+    check_runtime()
 
     print(f"\nRetrieving results for {league_name}...")
 
@@ -434,20 +393,13 @@ def fetch_league_results(league_name, league_code):
     )
 
     if not isinstance(data, dict):
-
-        print(
-            "Could not retrieve results for season:",
-            season
-        )
-
+        print("Could not retrieve league results.")
         return None
 
     records = data.get("matches", [])
 
     if not isinstance(records, list):
-
         print("Unexpected matches response format.")
-
         return None
 
     valid_matches = []
@@ -472,7 +424,6 @@ def fetch_league_results(league_name, league_code):
         "valid_match_count": len(valid_matches)
     }
 
-    # Cache successful API responses, including empty seasons.
     LEAGUE_CACHE[league_code] = result
 
     print("Season:", season)
@@ -499,7 +450,6 @@ def fetch_league_results(league_name, league_code):
 # ============================================================
 
 def calculate_league_stats(matches):
-    """Calculate overall league statistics."""
 
     total = len(matches)
 
@@ -518,22 +468,12 @@ def calculate_league_stats(matches):
         if match["away_goals"] > match["home_goals"]
     )
 
-    if total == 0:
-
-        return {
-            "total_matches": 0,
-            "draws": 0,
-            "home_wins": 0,
-            "away_wins": 0,
-            "draw_rate": 0.0
-        }
-
     return {
         "total_matches": total,
         "draws": draws,
         "home_wins": home_wins,
         "away_wins": away_wins,
-        "draw_rate": round(draws / total, 4)
+        "draw_rate": round(draws / total, 4) if total else 0.0
     }
 
 
@@ -542,7 +482,6 @@ def calculate_league_stats(matches):
 # ============================================================
 
 def calculate_team_stats(matches):
-    """Calculate overall and recent draw statistics for teams."""
 
     team_matches = defaultdict(list)
 
@@ -555,9 +494,7 @@ def calculate_team_stats(matches):
 
     for team, games in team_matches.items():
 
-        games.sort(
-            key=lambda item: item["date"]
-        )
+        games.sort(key=lambda item: item["date"])
 
         total = len(games)
 
@@ -578,19 +515,14 @@ def calculate_team_stats(matches):
         statistics[team] = {
             "matches": total,
             "draws": draws,
-            "draw_rate": (
-                round(draws / total, 4)
-                if total else 0.0
-            ),
+            "draw_rate": round(draws / total, 4) if total else 0.0,
             "recent_matches": recent_total,
             "recent_draws": recent_draws,
             "recent_draw_rate": (
                 round(recent_draws / recent_total, 4)
                 if recent_total else 0.0
             ),
-            "last_match_date": (
-                games[-1]["date"] if games else None
-            )
+            "last_match_date": games[-1]["date"] if games else None
         }
 
     return statistics
@@ -601,7 +533,6 @@ def calculate_team_stats(matches):
 # ============================================================
 
 def analyse_league(league_name, league_code):
-    """Retrieve and calculate statistics for one league."""
 
     result = fetch_league_results(
         league_name,
@@ -613,18 +544,14 @@ def analyse_league(league_name, league_code):
 
     matches = result["valid_matches"]
 
-    league_stats = calculate_league_stats(matches)
-
-    team_stats = calculate_team_stats(matches)
-
     return {
         "league": league_name,
         "league_code": league_code,
         "season": result["season"],
         "api_records": result["api_records"],
         "valid_matches": matches,
-        "league_stats": league_stats,
-        "team_stats": team_stats,
+        "league_stats": calculate_league_stats(matches),
+        "team_stats": calculate_team_stats(matches),
         "source": "Football Charts"
     }
 
@@ -634,17 +561,8 @@ def analyse_league(league_name, league_code):
 # ============================================================
 
 def get_football_charts_stats():
-    """
-    Main public function for DrawOracle.
-
-    Returns statistics keyed by league code.
-
-    Failed leagues are skipped without stopping
-    the remaining competitions.
-    """
 
     if not API_KEY:
-
         raise RuntimeError(
             "FOOTBALL_CHARTS_API_KEY is missing. "
             "Configure it as a GitHub Actions secret."
@@ -657,17 +575,21 @@ def get_football_charts_stats():
     print("=" * 70)
 
     print("Competitions:", len(LEAGUES))
-    print("Request retries:", REQUEST_RETRIES)
-    print("Minimum request interval:", MIN_REQUEST_INTERVAL)
+    print("Request timeout:", REQUEST_TIMEOUT)
+    print("Maximum attempts:", REQUEST_RETRIES)
+    print("Maximum runtime:", MAX_RUNTIME_SECONDS, "seconds")
 
     for index, (league_name, league_code) in enumerate(
         LEAGUES,
         start=1
     ):
 
+        if remaining_runtime() <= 0:
+            print("\nMaximum runtime reached. Stopping analysis.")
+            break
+
         print(
-            f"\n[{index}/{len(LEAGUES)}] "
-            f"{league_name}"
+            f"\n[{index}/{len(LEAGUES)}] {league_name}"
         )
 
         try:
@@ -685,12 +607,7 @@ def get_football_charts_stats():
 
                 print("Provider: Football Charts")
                 print("Successful league:", league_name)
-
-                print(
-                    "Completed matches:",
-                    stats["total_matches"]
-                )
-
+                print("Completed matches:", stats["total_matches"])
                 print("Draws:", stats["draws"])
 
                 print(
@@ -699,11 +616,15 @@ def get_football_charts_stats():
                 )
 
             else:
-
                 print(
-                    "Football Charts data unavailable:",
+                    "Football Charts unavailable:",
                     league_name
                 )
+
+        except TimeoutError as error:
+
+            print("\nEXECUTION TIME LIMIT:", error)
+            break
 
         except Exception as error:
 
@@ -713,15 +634,16 @@ def get_football_charts_stats():
                 error
             )
 
-        # Additional pause between competitions.
-        time.sleep(0.5)
+        if remaining_runtime() > 0:
+            time.sleep(min(0.5, remaining_runtime()))
 
     print("\n" + "=" * 70)
     print("FOOTBALL CHARTS ANALYSIS COMPLETED")
     print("=" * 70)
 
     print("Successful leagues:", len(all_statistics))
-    print("Failed leagues:", len(LEAGUES) - len(all_statistics))
+    print("Failed or skipped leagues:", len(LEAGUES) - len(all_statistics))
+    print("Execution time:", round(time.monotonic() - START_TIME, 2), "seconds")
 
     return all_statistics
 
@@ -731,7 +653,6 @@ def get_football_charts_stats():
 # ============================================================
 
 def get_league_stats(all_statistics, league_code):
-    """Get statistics for one league."""
 
     league = all_statistics.get(league_code)
 
@@ -742,7 +663,6 @@ def get_league_stats(all_statistics, league_code):
 
 
 def get_team_stats(all_statistics, league_code, team_name):
-    """Get statistics for a team in a particular league."""
 
     league = all_statistics.get(league_code)
 
@@ -860,7 +780,6 @@ def main():
     except KeyboardInterrupt:
 
         print("\nAnalysis cancelled.")
-
         sys.exit(1)
 
 
