@@ -6,6 +6,8 @@ import requests
 from datetime import datetime, timezone
 from requests.exceptions import RequestException
 
+from football_charts_stats import get_football_charts_stats
+
 
 # ============================================================
 # DRAWORACLE - 40 LEAGUE PREDICTION ENGINE
@@ -28,14 +30,42 @@ REQUEST_TIMEOUT = 25
 REQUEST_DELAY = 2
 MAX_RETRIES = 4
 
+FOOTBALL_CHARTS_MIN_LEAGUE_MATCHES = 8
+
 session = requests.Session()
 
 last_request_time = 0
 
 team_id_cache = {}
 team_stats_cache = {}
+football_charts_team_cache = {}
+
 league_season_cache = {}
 league_current_season_cache = {}
+
+football_charts_data = {}
+football_charts_enabled = False
+
+
+# ============================================================
+# FOOTBALL CHARTS SUPPORTED LEAGUES
+# ============================================================
+
+FOOTBALL_CHARTS_LEAGUES = {
+    "English Premier League": "premier",
+    "Spanish La Liga": "spain1",
+    "Italian Serie A": "italy1",
+    "Danish Superliga": "denmark1",
+    "Danish 1st Division": "denmark2",
+    "Slovenian 1. SNL": "slovenia1",
+    "Irish Premier Division": "ireland1",
+    "Irish First Division": "ireland2",
+    "Saudi First Division League": "saudi2",
+    "Saudi Pro League": "saudi1",
+    "South Korean K League 1": "korea1",
+    "South Korean K League 2": "korea2",
+    "Algerian Ligue 1": "algir1",
+}
 
 
 # ============================================================
@@ -87,9 +117,7 @@ LEAGUES = [
 
 
 # ============================================================
-# PRELIMINARY LEAGUE DRAW RATES
-# Based on the latest draw_rates.py analysis.
-# These are sample statistics, not match probabilities.
+# FALLBACK LEAGUE DRAW RATES
 # ============================================================
 
 LEAGUE_RATE = {
@@ -137,7 +165,7 @@ LEAGUE_RATE = {
 
 
 # ============================================================
-# API REQUEST HANDLER
+# API REQUEST HANDLER - THESPORTSDB
 # ============================================================
 
 def api_request(endpoint, params=None):
@@ -266,7 +294,186 @@ def team_names_match(requested_name, api_team):
 
 
 # ============================================================
-# FIND TEAM ID
+# FOOTBALL CHARTS TEAM STATISTICS
+# ============================================================
+
+def get_football_charts_team_stats(team, league_name):
+
+    league_code = FOOTBALL_CHARTS_LEAGUES.get(
+        league_name
+    )
+
+    if not league_code:
+        return None
+
+    cache_key = (
+        league_code,
+        normalise_name(team)
+    )
+
+    if cache_key in football_charts_team_cache:
+        return football_charts_team_cache[cache_key]
+
+    league_data = football_charts_data.get(league_code)
+
+    if not league_data:
+        return None
+
+    valid_matches = league_data.get("valid_matches", [])
+
+    target_team = normalise_name(team)
+
+    team_matches = []
+
+    for match in valid_matches:
+
+        home_team = normalise_name(
+            match.get("home_team")
+        )
+
+        away_team = normalise_name(
+            match.get("away_team")
+        )
+
+        if home_team == target_team:
+
+            team_goals = match.get("home_goals")
+            opponent_goals = match.get("away_goals")
+
+        elif away_team == target_team:
+
+            team_goals = match.get("away_goals")
+            opponent_goals = match.get("home_goals")
+
+        else:
+            continue
+
+        try:
+            team_goals = int(team_goals)
+            opponent_goals = int(opponent_goals)
+        except (TypeError, ValueError):
+            continue
+
+        team_matches.append({
+            "date": str(match.get("date") or ""),
+            "goals": team_goals,
+            "opponent_goals": opponent_goals
+        })
+
+    team_matches.sort(
+        key=lambda item: item["date"],
+        reverse=True
+    )
+
+    if len(team_matches) < MIN_TEAM_MATCHES:
+
+        print(
+            f"Football Charts: insufficient exact-match "
+            f"statistics for {team}. "
+            f"Found {len(team_matches)}."
+        )
+
+        return None
+
+    recent = team_matches[:RECENT_MATCH_LIMIT]
+
+    games = len(recent)
+
+    total_goals = sum(
+        match["goals"] for match in recent
+    )
+
+    total_conceded = sum(
+        match["opponent_goals"] for match in recent
+    )
+
+    draws = sum(
+        1 for match in recent
+        if match["goals"] == match["opponent_goals"]
+    )
+
+    wins = sum(
+        1 for match in recent
+        if match["goals"] > match["opponent_goals"]
+    )
+
+    stats = {
+        "avg": total_goals / games,
+        "avg_conceded": total_conceded / games,
+        "draw": draws / games,
+        "win": wins / games,
+        "games": games,
+        "matches_used": games,
+        "latest_match_date": recent[0]["date"],
+        "source": "Football Charts"
+    }
+
+    football_charts_team_cache[cache_key] = stats
+
+    print(
+        f"Football Charts statistics for {team}: "
+        f"{games} matches, "
+        f"average goals {stats['avg']:.2f}, "
+        f"average conceded {stats['avg_conceded']:.2f}, "
+        f"draw rate {stats['draw'] * 100:.1f}%"
+    )
+
+    return stats
+
+
+# ============================================================
+# EFFECTIVE LEAGUE DRAW RATE
+# ============================================================
+
+def get_effective_league_rate(league_name):
+
+    league_code = FOOTBALL_CHARTS_LEAGUES.get(
+        league_name
+    )
+
+    if league_code:
+
+        league_data = football_charts_data.get(
+            league_code
+        )
+
+        if league_data:
+
+            stats = league_data.get(
+                "league_stats", {}
+            )
+
+            total_matches = stats.get(
+                "total_matches", 0
+            )
+
+            draw_rate = stats.get("draw_rate")
+
+            if (
+                total_matches >= FOOTBALL_CHARTS_MIN_LEAGUE_MATCHES
+                and draw_rate is not None
+            ):
+
+                try:
+                    draw_rate = float(draw_rate)
+
+                    if 0 <= draw_rate <= 1:
+
+                        return draw_rate
+
+                except (TypeError, ValueError):
+                    pass
+
+    fallback_rate = LEAGUE_RATE.get(
+        league_name,
+        0
+    )
+
+    return fallback_rate
+
+
+# ============================================================
+# FIND TEAM ID - THESPORTSDB
 # ============================================================
 
 def get_team_id(team):
@@ -288,7 +495,6 @@ def get_team_id(team):
 
     selected_team = None
 
-    # Prefer exact official or alternate-name matches.
     for item in teams:
 
         if not isinstance(item, dict):
@@ -298,8 +504,6 @@ def get_team_id(team):
             selected_team = item
             break
 
-    # Only use a single result if the API returned
-    # exactly one possible team.
     if selected_team is None and len(teams) == 1:
         selected_team = teams[0]
 
@@ -326,7 +530,7 @@ def get_team_id(team):
 
 
 # ============================================================
-# LEAGUE SEASON DATA
+# LEAGUE SEASON DATA - THESPORTSDB
 # ============================================================
 
 def get_current_season(league_id, league_name):
@@ -344,27 +548,37 @@ def get_current_season(league_id, league_name):
     leagues = data.get("leagues") or []
 
     if not isinstance(leagues, list) or not leagues:
+
         print(
             f"Could not identify current season for "
             f"{league_name}."
         )
+
         league_current_season_cache[league_key] = None
+
         return None
 
-    current_season = leagues[0].get("strCurrentSeason")
+    current_season = leagues[0].get(
+        "strCurrentSeason"
+    )
 
     if not current_season:
+
         print(
             f"Current season is missing for {league_name}."
         )
+
         league_current_season_cache[league_key] = None
+
         return None
 
     current_season = str(current_season).strip()
+
     league_current_season_cache[league_key] = current_season
 
     print(
-        f"Current season for {league_name}: {current_season}"
+        f"Current season for {league_name}: "
+        f"{current_season}"
     )
 
     return current_season
@@ -374,13 +588,14 @@ def get_previous_season(current_season):
 
     season = str(current_season).strip()
 
-    # Example: 2026-2027 becomes 2025-2026.
     if "-" in season:
+
         parts = season.split("-")
 
         if len(parts) == 2 and all(
             part.isdigit() for part in parts
         ):
+
             start_year = int(parts[0])
             end_year = int(parts[1])
 
@@ -389,16 +604,22 @@ def get_previous_season(current_season):
                 f"{end_year - 1}"
             )
 
-    # Example: 2026 becomes 2025.
     if season.isdigit() and len(season) == 4:
         return str(int(season) - 1)
 
     return None
 
 
-def get_league_season_events(league_id, league_name, season):
+def get_league_season_events(
+    league_id,
+    league_name,
+    season
+):
 
-    cache_key = (str(league_id), str(season))
+    cache_key = (
+        str(league_id),
+        str(season)
+    )
 
     if cache_key in league_season_cache:
         return league_season_cache[cache_key]
@@ -426,84 +647,6 @@ def get_league_season_events(league_id, league_name, season):
     return events
 
 
-def get_team_season_matches(
-    team,
-    team_id,
-    league_id,
-    league_name
-):
-
-    current_season = get_current_season(
-        league_id,
-        league_name
-    )
-
-    if not current_season:
-        return []
-
-    events = get_league_season_events(
-        league_id,
-        league_name,
-        current_season
-    )
-
-    matches = extract_team_matches(
-        events,
-        team,
-        team_id
-    )
-
-    # The free API limits season schedules to 15 records.
-    # If the current-season sample is too small, add the
-    # previous season once, then retain the latest five games.
-    if (
-        len(matches) < MIN_TEAM_MATCHES
-        and SEASON_FALLBACK_ENABLED
-    ):
-
-        previous_season = get_previous_season(
-            current_season
-        )
-
-        if previous_season:
-            previous_events = get_league_season_events(
-                league_id,
-                league_name,
-                previous_season
-            )
-
-            previous_matches = extract_team_matches(
-                previous_events,
-                team,
-                team_id
-            )
-
-            matches.extend(previous_matches)
-
-    # Remove duplicate events using event ID where possible.
-    unique = {}
-
-    for match in matches:
-        key = (
-            match.get("event_id")
-            or (
-                match["date"],
-                match["home"],
-                match["away"]
-            )
-        )
-        unique[key] = match
-
-    matches = list(unique.values())
-
-    matches.sort(
-        key=lambda item: item["date"],
-        reverse=True
-    )
-
-    return matches
-
-
 # ============================================================
 # EXTRACT COMPLETED MATCHES FOR ONE TEAM
 # ============================================================
@@ -514,7 +657,9 @@ def extract_team_matches(events, team, team_id):
         return []
 
     team_id = str(team_id or "")
+
     requested_name = normalise_name(team)
+
     today = datetime.now(timezone.utc).date()
 
     valid_matches = []
@@ -561,10 +706,10 @@ def extract_team_matches(events, team, team_id):
                 date_text,
                 "%Y-%m-%d"
             ).date()
+
         except ValueError:
             continue
 
-        # Never use a future fixture as a completed result.
         if match_date > today:
             continue
 
@@ -575,8 +720,13 @@ def extract_team_matches(events, team, team_id):
         if status in unfinished_statuses:
             continue
 
-        home_id = str(event.get("idHomeTeam") or "")
-        away_id = str(event.get("idAwayTeam") or "")
+        home_id = str(
+            event.get("idHomeTeam") or ""
+        )
+
+        away_id = str(
+            event.get("idAwayTeam") or ""
+        )
 
         home_name = str(
             event.get("strHomeTeam") or ""
@@ -587,20 +737,22 @@ def extract_team_matches(events, team, team_id):
         )
 
         if team_id and home_id == team_id:
+
             team_goals = home_score
             opponent_goals = away_score
 
         elif team_id and away_id == team_id:
+
             team_goals = away_score
             opponent_goals = home_score
 
         else:
-            # Name fallback is used only when the API does not
-            # provide a matching team ID.
+
             if (
                 not home_id
                 and normalise_name(home_name) == requested_name
             ):
+
                 team_goals = home_score
                 opponent_goals = away_score
 
@@ -608,6 +760,7 @@ def extract_team_matches(events, team, team_id):
                 not away_id
                 and normalise_name(away_name) == requested_name
             ):
+
                 team_goals = away_score
                 opponent_goals = home_score
 
@@ -615,7 +768,9 @@ def extract_team_matches(events, team, team_id):
                 continue
 
         valid_matches.append({
-            "event_id": str(event.get("idEvent") or ""),
+            "event_id": str(
+                event.get("idEvent") or ""
+            ),
             "date": date_text,
             "home": normalise_name(home_name),
             "away": normalise_name(away_name),
@@ -627,7 +782,89 @@ def extract_team_matches(events, team, team_id):
 
 
 # ============================================================
+# GET TEAM MATCHES FROM CURRENT AND PREVIOUS SEASONS
+# ============================================================
+
+def get_team_season_matches(
+    team,
+    team_id,
+    league_id,
+    league_name
+):
+
+    current_season = get_current_season(
+        league_id,
+        league_name
+    )
+
+    if not current_season:
+        return []
+
+    events = get_league_season_events(
+        league_id,
+        league_name,
+        current_season
+    )
+
+    matches = extract_team_matches(
+        events,
+        team,
+        team_id
+    )
+
+    if (
+        len(matches) < MIN_TEAM_MATCHES
+        and SEASON_FALLBACK_ENABLED
+    ):
+
+        previous_season = get_previous_season(
+            current_season
+        )
+
+        if previous_season:
+
+            previous_events = get_league_season_events(
+                league_id,
+                league_name,
+                previous_season
+            )
+
+            previous_matches = extract_team_matches(
+                previous_events,
+                team,
+                team_id
+            )
+
+            matches.extend(previous_matches)
+
+    unique = {}
+
+    for match in matches:
+
+        key = (
+            match.get("event_id")
+            or (
+                match["date"],
+                match["home"],
+                match["away"]
+            )
+        )
+
+        unique[key] = match
+
+    matches = list(unique.values())
+
+    matches.sort(
+        key=lambda item: item["date"],
+        reverse=True
+    )
+
+    return matches
+
+
+# ============================================================
 # RECENT TEAM STATISTICS
+# FOOTBALL CHARTS FIRST, THESPORTSDB FALLBACK
 # ============================================================
 
 def get_stats(
@@ -637,14 +874,26 @@ def get_stats(
     league_name
 ):
 
+    # First choice: Football Charts.
+    football_stats = get_football_charts_team_stats(
+        team,
+        league_name
+    )
+
+    if football_stats:
+        return football_stats
+
+    # Second choice: TheSportsDB.
     if not team_id:
         team_id = get_team_id(team)
 
     if not team_id:
+
         print(
             f"Cannot retrieve statistics: team ID missing "
             f"for {team}."
         )
+
         return None
 
     cache_key = (
@@ -663,20 +912,25 @@ def get_stats(
     )
 
     if len(matches) < MIN_TEAM_MATCHES:
+
         print(
             f"Insufficient statistics for {team}: "
             f"{len(matches)} valid completed match(es); "
             f"minimum required is {MIN_TEAM_MATCHES}."
         )
+
         return None
 
     recent = matches[:RECENT_MATCH_LIMIT]
+
     games = len(recent)
 
     if games < MIN_TEAM_MATCHES:
+
         print(
             f"Skipping {team}: only {games} usable match(es)."
         )
+
         return None
 
     total_goals = sum(
@@ -704,13 +958,14 @@ def get_stats(
         "win": wins / games,
         "games": games,
         "matches_used": games,
-        "latest_match_date": recent[0]["date"]
+        "latest_match_date": recent[0]["date"],
+        "source": "TheSportsDB"
     }
 
     team_stats_cache[cache_key] = stats
 
     print(
-        f"Statistics for {team}: "
+        f"TheSportsDB statistics for {team}: "
         f"{games} matches used, "
         f"average goals scored {stats['avg']:.2f}, "
         f"average conceded {stats['avg_conceded']:.2f}, "
@@ -736,6 +991,7 @@ def poisson_p(k, lam):
 
 # ============================================================
 # FOUR-CONDITION DRAW SCREENING MODEL
+# DO NOT CHANGE THESE FOUR CONDITIONS
 # ============================================================
 
 def screen(home_stats, away_stats, league_rate):
@@ -786,9 +1042,16 @@ def screen(home_stats, away_stats, league_rate):
         + 0.5 * logistic_score
     ) * 100
 
+    # CONDITION 1
     condition_1 = league_rate >= 0.24
+
+    # CONDITION 2
     condition_2 = poisson_draw >= 0.25
+
+    # CONDITION 3
     condition_3 = elo_difference < 75
+
+    # CONDITION 4
     condition_4 = final_score >= 34
 
     passed = sum([
@@ -824,11 +1087,10 @@ def get_fixtures():
 
     today = datetime.now(timezone.utc).date()
 
-    # Highest observed league draw rates first.
     ordered_leagues = sorted(
         LEAGUES,
-        key=lambda item: LEAGUE_RATE.get(
-            item[1], 0
+        key=lambda item: get_effective_league_rate(
+            item[1]
         ),
         reverse=True
     )
@@ -841,7 +1103,8 @@ def get_fixtures():
     leagues_with_fixtures = 0
 
     for number, (league_id, league_name) in enumerate(
-        ordered_leagues, 1
+        ordered_leagues,
+        1
     ):
 
         print(
@@ -863,13 +1126,21 @@ def get_fixtures():
 
         league_count = 0
 
+        effective_rate = get_effective_league_rate(
+            league_name
+        )
+
         for event in events:
 
             if not isinstance(event, dict):
                 continue
 
             try:
-                date_text = event.get("dateEvent", "")
+
+                date_text = event.get(
+                    "dateEvent",
+                    ""
+                )
 
                 match_date = datetime.strptime(
                     date_text,
@@ -883,7 +1154,6 @@ def get_fixtures():
                 if not 0 <= days_until_match <= DAYS_AHEAD:
                     continue
 
-                # Skip postponed or cancelled matches.
                 postponed = str(
                     event.get("strPostponed", "")
                 ).strip().casefold()
@@ -918,9 +1188,7 @@ def get_fixtures():
                     "home_id": event.get("idHomeTeam"),
                     "away_id": event.get("idAwayTeam"),
                     "date": date_text,
-                    "league_rate": LEAGUE_RATE.get(
-                        league_name, 0
-                    )
+                    "league_rate": effective_rate
                 })
 
                 league_count += 1
@@ -955,7 +1223,9 @@ def get_fixtures():
     print("FIXTURE RETRIEVAL SUMMARY")
     print("=" * 55)
 
-    print(f"Competitions monitored: {len(LEAGUES)}")
+    print(
+        f"Competitions monitored: {len(LEAGUES)}"
+    )
 
     print(
         f"Competitions with upcoming fixtures: "
@@ -971,6 +1241,66 @@ def get_fixtures():
 
 
 # ============================================================
+# LOAD FOOTBALL CHARTS DATA
+# ============================================================
+
+def load_football_charts():
+
+    global football_charts_data
+    global football_charts_enabled
+
+    print("\n" + "=" * 55)
+    print("LOADING FOOTBALL CHARTS STATISTICS")
+    print("=" * 55)
+
+    football_charts_data = {}
+    football_charts_enabled = False
+
+    try:
+
+        data = get_football_charts_stats()
+
+        if not isinstance(data, dict):
+            raise ValueError(
+                "Football Charts returned an invalid data structure."
+            )
+
+        football_charts_data = data
+
+        football_charts_enabled = bool(data)
+
+        print(
+            f"\nFootball Charts successfully loaded "
+            f"{len(data)}/"
+            f"{len(FOOTBALL_CHARTS_LEAGUES)} "
+            f"supported leagues."
+        )
+
+        if football_charts_enabled:
+            return True
+
+        print(
+            "No Football Charts league data was returned."
+        )
+
+        return False
+
+    except Exception as error:
+
+        football_charts_data = {}
+        football_charts_enabled = False
+
+        print(
+            "\nFootball Charts unavailable. "
+            "TheSportsDB will be used as the statistics provider."
+        )
+
+        print(f"Reason: {error}")
+
+        return False
+
+
+# ============================================================
 # GENERATE DRAW PREDICTIONS
 # ============================================================
 
@@ -979,6 +1309,9 @@ def generate_predictions():
     print("\n" + "=" * 55)
     print("DRAWORACLE - 40-LEAGUE PREDICTION ENGINE")
     print("=" * 55)
+
+    # Load Football Charts before retrieving fixtures.
+    load_football_charts()
 
     fixtures = get_fixtures()
 
@@ -1038,8 +1371,23 @@ def generate_predictions():
         )
 
         print(
+            f"Home statistics source: "
+            f"{home_stats.get('source', 'Unknown')}"
+        )
+
+        print(
+            f"Away statistics source: "
+            f"{away_stats.get('source', 'Unknown')}"
+        )
+
+        print(
             f"Poisson draw estimate: "
             f"{poisson_draw * 100:.1f}%"
+        )
+
+        print(
+            f"Elo-like difference: "
+            f"{elo_difference:.2f}"
         )
 
         print(
@@ -1050,6 +1398,15 @@ def generate_predictions():
             f"Conditions passed: {passed}/4"
         )
 
+        print(
+            "Condition results: "
+            f"League={conditions['league_rate']}, "
+            f"Poisson={conditions['poisson']}, "
+            f"Balance={conditions['elo']}, "
+            f"Score={conditions['score']}"
+        )
+
+        # All four conditions must pass.
         if passed == MINIMUM_PASSED_CONDITIONS:
 
             results.append({
@@ -1058,13 +1415,16 @@ def generate_predictions():
                 "date": fixture["date"],
                 "score": round(final_score, 1),
                 "elo_difference": round(
-                    elo_difference, 2
+                    elo_difference,
+                    2
                 ),
                 "league_draw_rate": round(
-                    rate * 100, 1
+                    rate * 100,
+                    1
                 ),
                 "poisson_draw": round(
-                    poisson_draw * 100, 1
+                    poisson_draw * 100,
+                    1
                 )
             })
 
@@ -1074,6 +1434,7 @@ def generate_predictions():
         reverse=True
     )
 
+    # Do not force 10 predictions.
     top = results[:MAX_PREDICTIONS]
 
     print("\n" + "=" * 55)
@@ -1082,6 +1443,16 @@ def generate_predictions():
 
     print(
         f"Competitions monitored: {len(LEAGUES)}"
+    )
+
+    print(
+        f"Football Charts supported leagues: "
+        f"{len(FOOTBALL_CHARTS_LEAGUES)}"
+    )
+
+    print(
+        f"Football Charts loaded successfully: "
+        f"{len(football_charts_data)}"
     )
 
     print(
@@ -1125,6 +1496,12 @@ def generate_predictions():
             "\nNo matches passed all four conditions."
         )
 
+    print("\nNOTE:")
+    print(
+        "Screening scores are experimental model scores, "
+        "not guaranteed outcomes or calibrated probabilities."
+    )
+
     return top
 
 
@@ -1139,6 +1516,7 @@ if __name__ == "__main__":
     print("\nDRAWORACLE TEST COMPLETE.")
 
     if not predictions:
+
         print(
             "No qualifying predictions were generated."
         )
