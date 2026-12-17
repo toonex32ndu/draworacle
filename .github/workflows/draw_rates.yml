@@ -20,5 +20,18 @@ jobs:
       - name: Install requirements
         run: pip install -r requirements.txt
 
+      - name: Check Football Charts API key
+        run: |
+          if [ -n "$FOOTBALL_CHARTS_API_KEY" ]; then
+            echo "Football Charts API key is available."
+          else
+            echo "Football Charts API key is MISSING."
+            exit 1
+          fi
+        env:
+          FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
+
       - name: Analyse historical draw rates
         run: python draw_rates.py
+        env:
+          FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
