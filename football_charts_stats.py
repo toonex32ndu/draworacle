@@ -17,26 +17,28 @@ from collections import defaultdict
 API_KEY = os.getenv("FOOTBALL_CHARTS_API_KEY")
 BASE_URL = "https://api.football-charts.com/api/v1"
 
-# STRICT REQUEST LIMITS
 REQUEST_TIMEOUT = (4, 8)
 REQUEST_RETRIES = 2
 MIN_REQUEST_INTERVAL = 1.1
 MAX_RETRY_WAIT = 5
 
-# Maximum total execution time for this script.
-MAX_RUNTIME_SECONDS = 480
-
+MAX_RUNTIME_SECONDS = 180
 RECENT_MATCH_LIMIT = 10
 
 START_TIME = time.monotonic()
 LAST_REQUEST_TIME = 0.0
+
+# Global circuit breaker:
+# Once HTTP 429 is received, no more Football Charts
+# requests will be made during this execution.
+RATE_LIMITED = False
 
 SESSION = requests.Session()
 
 SESSION.headers.update({
     "Authorization": f"Bearer {API_KEY}" if API_KEY else "",
     "Accept": "application/json",
-    "User-Agent": "DrawOracle/3.0"
+    "User-Agent": "DrawOracle/3.1"
 })
 
 LEAGUE_CACHE = {}
@@ -86,7 +88,9 @@ def check_runtime():
 def remaining_runtime():
     return max(
         0,
-        MAX_RUNTIME_SECONDS - (time.monotonic() - START_TIME)
+        MAX_RUNTIME_SECONDS - (
+            time.monotonic() - START_TIME
+        )
     )
 
 
@@ -112,38 +116,81 @@ def wait_before_request():
 
 
 # ============================================================
-# RETRY-AFTER HANDLING
+# RETRY-AFTER INFORMATION
 # ============================================================
 
 def get_retry_after(response):
 
     header = response.headers.get("Retry-After")
 
-    if header:
+    if not header:
+        return None
+
+    try:
+        return max(0, float(header))
+
+    except (ValueError, TypeError):
 
         try:
-            return min(max(float(header), 1), MAX_RETRY_WAIT)
+            retry_date = parsedate_to_datetime(header)
 
-        except (ValueError, TypeError):
+            if retry_date.tzinfo is None:
+                retry_date = retry_date.replace(
+                    tzinfo=timezone.utc
+                )
 
-            try:
-                retry_date = parsedate_to_datetime(header)
+            seconds = (
+                retry_date - datetime.now(timezone.utc)
+            ).total_seconds()
 
-                if retry_date.tzinfo is None:
-                    retry_date = retry_date.replace(
-                        tzinfo=timezone.utc
-                    )
+            return max(0, seconds)
 
-                seconds = (
-                    retry_date - datetime.now(timezone.utc)
-                ).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
 
-                return min(max(seconds, 1), MAX_RETRY_WAIT)
 
-            except (TypeError, ValueError, OverflowError):
-                pass
+def print_rate_limit_information(response):
 
-    return 3
+    print("\nFOOTBALL CHARTS RATE LIMIT INFORMATION")
+    print("--------------------------------------")
+    print("HTTP status:", response.status_code)
+
+    retry_after = get_retry_after(response)
+
+    if retry_after is not None:
+        print("Retry-After:", retry_after, "seconds")
+
+    useful_headers = (
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "RateLimit-Limit",
+        "RateLimit-Remaining",
+        "RateLimit-Reset",
+    )
+
+    for header in useful_headers:
+
+        value = response.headers.get(header)
+
+        if value is not None:
+            print(f"{header}: {value}")
+
+    try:
+        data = response.json()
+
+        if isinstance(data, dict):
+            message = (
+                data.get("message")
+                or data.get("error")
+                or data.get("detail")
+            )
+
+            if message:
+                print("API message:", str(message)[:300])
+
+    except ValueError:
+        pass
 
 
 # ============================================================
@@ -152,17 +199,37 @@ def get_retry_after(response):
 
 def api_get(url, params=None):
 
+    global RATE_LIMITED
+
+    if RATE_LIMITED:
+        print(
+            "Football Charts requests disabled for this run "
+            "because the API rate limit was reached."
+        )
+        return None
+
     for attempt in range(1, REQUEST_RETRIES + 1):
 
         check_runtime()
+
+        if RATE_LIMITED:
+            return None
+
         wait_before_request()
 
-        try:
+        remaining = remaining_runtime()
 
-            timeout = (
-                min(REQUEST_TIMEOUT[0], remaining_runtime()),
-                min(REQUEST_TIMEOUT[1], remaining_runtime())
+        if remaining <= 0:
+            raise TimeoutError(
+                "Maximum execution time reached."
             )
+
+        timeout = (
+            max(1, min(REQUEST_TIMEOUT[0], remaining)),
+            max(1, min(REQUEST_TIMEOUT[1], remaining))
+        )
+
+        try:
 
             response = SESSION.get(
                 url,
@@ -170,26 +237,38 @@ def api_get(url, params=None):
                 timeout=timeout
             )
 
-            # Do not repeatedly attack a rate-limited API.
-            # TheSportsDB can provide fallback statistics.
+            # GLOBAL RATE-LIMIT CIRCUIT BREAKER
             if response.status_code == 429:
 
+                RATE_LIMITED = True
+
                 print(
-                    "Football Charts rate limit reached. "
-                    "Skipping this request for fallback."
+                    "\nFootball Charts returned HTTP 429."
+                )
+
+                print_rate_limit_information(response)
+
+                print(
+                    "\nCircuit breaker activated. "
+                    "No further Football Charts requests "
+                    "will be made during this run."
                 )
 
                 return None
 
-            if response.status_code in (500, 502, 503, 504):
+            if response.status_code in (
+                500, 502, 503, 504
+            ):
 
                 print(
-                    f"Server error {response.status_code} "
-                    f"on attempt {attempt}/{REQUEST_RETRIES}."
+                    f"Server error {response.status_code}; "
+                    f"attempt {attempt}/{REQUEST_RETRIES}."
                 )
 
                 if attempt < REQUEST_RETRIES:
-                    time.sleep(min(3, remaining_runtime()))
+                    time.sleep(
+                        min(2, remaining_runtime())
+                    )
                     continue
 
                 return None
@@ -226,9 +305,12 @@ def api_get(url, params=None):
 
         if attempt < REQUEST_RETRIES:
 
-            wait_time = min(3, remaining_runtime())
+            wait_time = min(2, remaining_runtime())
 
-            print(f"Retrying in {wait_time:.0f} seconds...")
+            print(
+                f"Retrying in {wait_time:.0f} seconds..."
+            )
+
             time.sleep(wait_time)
 
     print("Request abandoned after maximum attempts.")
@@ -270,9 +352,19 @@ def extract_season(data):
 
 def get_current_season(league_code):
 
-    url = f"{BASE_URL}/leagues/{league_code}/table/"
+    if RATE_LIMITED:
+        return None
+
+    url = (
+        f"{BASE_URL}/leagues/"
+        f"{league_code}/table/"
+    )
 
     data = api_get(url)
+
+    # Do not make another request after HTTP 429.
+    if RATE_LIMITED:
+        return None
 
     season = extract_season(data)
 
@@ -342,8 +434,9 @@ def validate_match(match):
         return None
 
     try:
-
-        parsed_date = date.fromisoformat(match_date)
+        parsed_date = date.fromisoformat(
+            match_date[:10]
+        )
 
     except ValueError:
         return None
@@ -354,7 +447,7 @@ def validate_match(match):
     home_goals, away_goals = score
 
     return {
-        "date": match_date,
+        "date": match_date[:10],
         "home_team": home_team.strip(),
         "away_team": away_team.strip(),
         "home_goals": home_goals,
@@ -375,22 +468,40 @@ def fetch_league_results(league_name, league_code):
     if league_code in LEAGUE_CACHE:
         return LEAGUE_CACHE[league_code]
 
+    if RATE_LIMITED:
+        return None
+
     check_runtime()
 
-    print(f"\nRetrieving results for {league_name}...")
+    print(
+        f"\nRetrieving results for {league_name}..."
+    )
 
     season = get_current_season(league_code)
+
+    if RATE_LIMITED:
+        print(
+            "Skipping results request because "
+            "Football Charts is rate-limited."
+        )
+        return None
 
     if not season:
         print("Could not identify a usable season.")
         return None
 
-    url = f"{BASE_URL}/leagues/{league_code}/results/"
+    url = (
+        f"{BASE_URL}/leagues/"
+        f"{league_code}/results/"
+    )
 
     data = api_get(
         url,
         params={"season": season}
     )
+
+    if RATE_LIMITED:
+        return None
 
     if not isinstance(data, dict):
         print("Could not retrieve league results.")
@@ -473,7 +584,10 @@ def calculate_league_stats(matches):
         "draws": draws,
         "home_wins": home_wins,
         "away_wins": away_wins,
-        "draw_rate": round(draws / total, 4) if total else 0.0
+        "draw_rate": (
+            round(draws / total, 4)
+            if total else 0.0
+        )
     }
 
 
@@ -494,7 +608,9 @@ def calculate_team_stats(matches):
 
     for team, games in team_matches.items():
 
-        games.sort(key=lambda item: item["date"])
+        games.sort(
+            key=lambda item: item["date"]
+        )
 
         total = len(games)
 
@@ -515,14 +631,19 @@ def calculate_team_stats(matches):
         statistics[team] = {
             "matches": total,
             "draws": draws,
-            "draw_rate": round(draws / total, 4) if total else 0.0,
+            "draw_rate": (
+                round(draws / total, 4)
+                if total else 0.0
+            ),
             "recent_matches": recent_total,
             "recent_draws": recent_draws,
             "recent_draw_rate": (
                 round(recent_draws / recent_total, 4)
                 if recent_total else 0.0
             ),
-            "last_match_date": games[-1]["date"] if games else None
+            "last_match_date": (
+                games[-1]["date"] if games else None
+            )
         }
 
     return statistics
@@ -562,6 +683,8 @@ def analyse_league(league_name, league_code):
 
 def get_football_charts_stats():
 
+    global RATE_LIMITED
+
     if not API_KEY:
         raise RuntimeError(
             "FOOTBALL_CHARTS_API_KEY is missing. "
@@ -584,8 +707,18 @@ def get_football_charts_stats():
         start=1
     ):
 
+        if RATE_LIMITED:
+            print(
+                "\nStopping remaining leagues: "
+                "Football Charts rate limit reached."
+            )
+            break
+
         if remaining_runtime() <= 0:
-            print("\nMaximum runtime reached. Stopping analysis.")
+            print(
+                "\nMaximum runtime reached. "
+                "Stopping analysis."
+            )
             break
 
         print(
@@ -634,16 +767,42 @@ def get_football_charts_stats():
                 error
             )
 
+        if RATE_LIMITED:
+            print(
+                "\nCircuit breaker active. "
+                "No more API requests will be attempted."
+            )
+            break
+
         if remaining_runtime() > 0:
-            time.sleep(min(0.5, remaining_runtime()))
+            time.sleep(
+                min(0.5, remaining_runtime())
+            )
 
     print("\n" + "=" * 70)
     print("FOOTBALL CHARTS ANALYSIS COMPLETED")
     print("=" * 70)
 
     print("Successful leagues:", len(all_statistics))
-    print("Failed or skipped leagues:", len(LEAGUES) - len(all_statistics))
-    print("Execution time:", round(time.monotonic() - START_TIME, 2), "seconds")
+    print(
+        "Failed or skipped leagues:",
+        len(LEAGUES) - len(all_statistics)
+    )
+
+    print(
+        "Execution time:",
+        round(time.monotonic() - START_TIME, 2),
+        "seconds"
+    )
+
+    if RATE_LIMITED:
+        print(
+            "\nSTATUS: Football Charts rate-limited."
+        )
+        print(
+            "DrawOracle should use its configured "
+            "TheSportsDB fallback."
+        )
 
     return all_statistics
 
@@ -767,6 +926,19 @@ def main():
 
             print("\nNo league statistics were retrieved.")
 
+            if RATE_LIMITED:
+                print(
+                    "This is an API availability issue, "
+                    "not a confirmed programming error."
+                )
+                print(
+                    "TheSportsDB fallback should be used "
+                    "by the main DrawOracle application."
+                )
+
+                # Graceful completion for an API rate limit.
+                return
+
             sys.exit(1)
 
         print_summary(statistics)
@@ -774,13 +946,20 @@ def main():
     except RuntimeError as error:
 
         print("\nCONFIGURATION ERROR:", error)
+        sys.exit(1)
 
+    except TimeoutError as error:
+
+        print("\nEXECUTION TIME ERROR:", error)
         sys.exit(1)
 
     except KeyboardInterrupt:
 
         print("\nAnalysis cancelled.")
         sys.exit(1)
+
+    finally:
+        SESSION.close()
 
 
 if __name__ == "__main__":
