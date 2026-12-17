@@ -20,9 +20,21 @@ jobs:
       - name: Install required packages
         run: pip install -r requirements.txt
 
+      - name: Check Football Charts API key
+        run: |
+          if [ -n "$FOOTBALL_CHARTS_API_KEY" ]; then
+            echo "Football Charts API key is available."
+          else
+            echo "Football Charts API key is MISSING."
+            exit 1
+          fi
+        env:
+          FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
+
       - name: Generate predictions and send email
         run: python send_email.py
         env:
           MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
           MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
+          FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
