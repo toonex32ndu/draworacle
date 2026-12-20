@@ -4,6 +4,15 @@ name: DrawOracle Prediction and Email
 on:
   workflow_dispatch:
 
+# Allow GitHub Actions to save prediction history.
+permissions:
+  contents: write
+
+# Prevent two prediction runs from updating history simultaneously.
+concurrency:
+  group: draworacle-prediction-email
+  cancel-in-progress: false
+
 jobs:
   draworacle:
     runs-on: ubuntu-latest
@@ -38,3 +47,23 @@ jobs:
           MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           FOOTBALL_CHARTS_API_KEY: ${{ secrets.FOOTBALL_CHARTS_API_KEY }}
+
+      - name: Save prediction history to GitHub
+        if: always()
+        run: |
+          if [ -f prediction_history.csv ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+            git add prediction_history.csv
+
+            if ! git diff --cached --quiet; then
+              git commit -m "Update DrawOracle prediction history"
+              git push origin HEAD:${GITHUB_REF_NAME}
+              echo "Prediction history successfully saved."
+            else
+              echo "No new prediction history changes to save."
+            fi
+          else
+            echo "No prediction_history.csv file was created."
+          fi
