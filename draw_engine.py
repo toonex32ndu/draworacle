@@ -25,7 +25,7 @@ BASE_URL = (
 DAYS_AHEAD = 4
 MAX_PREDICTIONS = 10
 MINIMUM_PASSED_CONDITIONS = 4
-RECENT_MATCH_LIMIT = 5
+RECENT_MATCH_LIMIT = 8
 MIN_TEAM_MATCHES = 3
 SEASON_FALLBACK_ENABLED = True
 
@@ -195,6 +195,21 @@ def api_request(endpoint, params=None):
             last_request_time = time.time()
 
             if response.status_code == 429:
+                # Some provider limits are daily quotas, not short-lived
+                # throttles. Retrying those requests only wastes workflow time.
+                try:
+                    error_payload = response.json()
+                except ValueError:
+                    error_payload = {}
+
+                error_text = str(error_payload).casefold()
+                if "daily_limit" in error_text or "daily limit" in error_text:
+                    print(
+                        f"TheSportsDB daily request quota has been reached "
+                        f"for {endpoint}. Stopping retries for this request."
+                    )
+                    break
+
                 if attempt >= MAX_RETRIES:
                     print(
                         f"API rate limit reached for {endpoint}; "
@@ -283,12 +298,36 @@ TEAM_NAME_ALIASES = {
         "bologna fc 1909",
     },
     "js kabylie": {
+        "jsk",
         "jeunesse sportive de kabylie",
         "jeunesse sportive kabylie",
+        "jeunesse sportive de kabylie football club",
+    },
+    "jsk": {
+        "js kabylie",
+        "jeunesse sportive de kabylie",
     },
     "jeunesse sportive de kabylie": {
         "js kabylie",
+        "jsk",
         "jeunesse sportive kabylie",
+    },
+    "ipswich town": {
+        "ipswich",
+        "ipswich town football club",
+    },
+    "ipswich": {
+        "ipswich town",
+        "ipswich town football club",
+    },
+    "cr belouizdad": {
+        "chabab riadi belouizdad",
+        "chabab riadi de belouizdad",
+        "cr belouizdad algiers",
+    },
+    "chabab riadi belouizdad": {
+        "cr belouizdad",
+        "chabab riadi de belouizdad",
     },
     "al orobah": {
         "al orubah",
@@ -578,8 +617,37 @@ def find_football_charts_team_name(requested_name, valid_matches):
 
 
 # ============================================================
+# MATCH DATE PARSING
+# ============================================================
+
+def parse_match_date(value):
+    """Parse common provider date formats; return None if unknown."""
+    if value is None:
+        return None
+
+    text = str(value).strip()
+    if not text:
+        return None
+
+    try:
+        return datetime.fromisoformat(
+            text.replace("Z", "+00:00")
+        ).date()
+    except ValueError:
+        pass
+
+    for date_format in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+        try:
+            return datetime.strptime(text[:10], date_format).date()
+        except ValueError:
+            continue
+
+    return None
+
+
+# ============================================================
 # FOOTBALL CHARTS TEAM STATISTICS
-# IMPROVED NAME MATCHING
+# IMPROVED NAME MATCHING AND DATA VALIDATION
 # ============================================================
 
 def get_football_charts_team_stats(team, league_name):
@@ -625,40 +693,57 @@ def get_football_charts_team_stats(team, league_name):
         f"(similarity: {match_score * 100:.1f}%)"
     )
 
-    team_matches = []
+    team_matches_by_id = {}
+    today = datetime.now(timezone.utc).date()
 
     for match in valid_matches:
+        if not isinstance(match, dict):
+            continue
+
+        match_date_text = str(match.get("date") or "").strip()
+        match_date = parse_match_date(match_date_text)
+
+        # A completed-result dataset should not contain future fixtures.
+        # Exclude unknown dates rather than accidentally treating them as recent.
+        if match_date is None or match_date > today:
+            continue
 
         home_team = match.get("home_team")
         away_team = match.get("away_team")
 
         if team_names_match(matched_name, home_team):
-
-            team_goals = match.get("home_goals")
-            opponent_goals = match.get("away_goals")
-
+            team_goals = to_number(match.get("home_goals"))
+            opponent_goals = to_number(match.get("away_goals"))
         elif team_names_match(matched_name, away_team):
-
-            team_goals = match.get("away_goals")
-            opponent_goals = match.get("home_goals")
-
+            team_goals = to_number(match.get("away_goals"))
+            opponent_goals = to_number(match.get("home_goals"))
         else:
             continue
 
-        try:
-            team_goals = int(team_goals)
-            opponent_goals = int(opponent_goals)
-        except (TypeError, ValueError):
+        if team_goals is None or opponent_goals is None:
             continue
 
-        team_matches.append({
-            "date": str(match.get("date") or ""),
+        record = {
+            "date": match_date.isoformat(),
             "goals": team_goals,
-            "opponent_goals": opponent_goals
-        })
+            "opponent_goals": opponent_goals,
+        }
 
-    # Newest matches first, preserving the existing recent-five
-    # statistics calculation below.
+        # Prevent duplicate provider records from inflating the sample.
+        match_id = str(match.get("match_id") or "").strip()
+        if match_id:
+            dedupe_key = ("id", match_id)
+        else:
+            dedupe_key = (
+                "record", record["date"],
+                normalise_name(home_team),
+                normalise_name(away_team),
+                match.get("home_goals"), match.get("away_goals"),
+            )
+
+        team_matches_by_id[dedupe_key] = record
+
+    team_matches = list(team_matches_by_id.values())
     team_matches.sort(
         key=lambda item: item["date"],
         reverse=True
@@ -705,6 +790,8 @@ def get_football_charts_team_stats(team, league_name):
         "games": games,
         "matches_used": games,
         "latest_match_date": recent[0]["date"],
+        "oldest_match_date": recent[-1]["date"],
+        "matched_team_name": matched_name,
         "source": "Football Charts"
     }
 
@@ -712,7 +799,8 @@ def get_football_charts_team_stats(team, league_name):
 
     print(
         f"Football Charts statistics for {team}: "
-        f"{games} matches, "
+        f"{games} recent matches "
+        f"({stats['oldest_match_date']} to {stats['latest_match_date']}), "
         f"average goals {stats['avg']:.2f}, "
         f"average conceded {stats['avg_conceded']:.2f}, "
         f"draw rate {stats['draw'] * 100:.1f}%"
@@ -1057,7 +1145,7 @@ def extract_team_matches(events, team, team_id):
 
             if (
                 not home_id
-                and normalise_name(home_name) == requested_name
+                and team_names_match(team, home_name)
             ):
 
                 team_goals = home_score
@@ -1065,7 +1153,7 @@ def extract_team_matches(events, team, team_id):
 
             elif (
                 not away_id
-                and normalise_name(away_name) == requested_name
+                and team_names_match(team, away_name)
             ):
 
                 team_goals = away_score
@@ -1120,7 +1208,7 @@ def get_team_season_matches(
     )
 
     if (
-        len(matches) < MIN_TEAM_MATCHES
+        len(matches) < RECENT_MATCH_LIMIT
         and SEASON_FALLBACK_ENABLED
     ):
 
@@ -1266,6 +1354,7 @@ def get_stats(
         "games": games,
         "matches_used": games,
         "latest_match_date": recent[0]["date"],
+        "oldest_match_date": recent[-1]["date"],
         "source": "TheSportsDB"
     }
 
@@ -1273,7 +1362,8 @@ def get_stats(
 
     print(
         f"TheSportsDB statistics for {team}: "
-        f"{games} matches used, "
+        f"{games} recent matches used "
+        f"({stats['oldest_match_date']} to {stats['latest_match_date']}), "
         f"average goals scored {stats['avg']:.2f}, "
         f"average conceded {stats['avg_conceded']:.2f}, "
         f"draw rate {stats['draw'] * 100:.1f}%, "
@@ -1774,6 +1864,11 @@ def generate_predictions():
     print(
         f"Minimum valid matches required per team: "
         f"{MIN_TEAM_MATCHES}"
+    )
+
+    print(
+        f"Maximum recent matches used per team: "
+        f"{RECENT_MATCH_LIMIT}"
     )
 
     print(
