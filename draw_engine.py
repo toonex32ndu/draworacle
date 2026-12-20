@@ -1,6 +1,9 @@
-
 import math
 import time
+import re
+import unicodedata
+from difflib import SequenceMatcher
+
 import requests
 
 from datetime import datetime, timezone
@@ -262,39 +265,329 @@ def to_number(value):
 
 
 # ============================================================
-# TEAM NAME NORMALISATION
+# TEAM NAME NORMALISATION AND MATCHING
 # ============================================================
 
-def normalise_name(name):
+# These are verified/common naming variations, not general
+# fuzzy guesses. Add new aliases only after confirming that
+# both names refer to the same club.
+TEAM_NAME_ALIASES = {
+    "brighton": {
+        "brighton and hove albion",
+    },
+    "brighton and hove albion": {
+        "brighton",
+    },
+    "acf fiorentina": {
+        "fiorentina",
+    },
+    "fiorentina": {
+        "acf fiorentina",
+    },
+    "bologna fc 1909": {
+        "bologna",
+    },
+    "bologna": {
+        "bologna fc 1909",
+    },
+    "js kabylie": {
+        "jeunesse sportive de kabylie",
+        "jeunesse sportive kabylie",
+    },
+    "jeunesse sportive de kabylie": {
+        "js kabylie",
+        "jeunesse sportive kabylie",
+    },
+    "al orobah": {
+        "al orubah",
+        "al orobah fc",
+        "al orubah fc",
+    },
+    "al orubah": {
+        "al orobah",
+        "al orobah fc",
+        "al orubah fc",
+    },
+    "al wehda": {
+        "al wahda",
+        "al wehda mecca",
+        "al wahda mecca",
+    },
+    "al wahda": {
+        "al wehda",
+        "al wehda mecca",
+        "al wahda mecca",
+    },
+    "al hilal": {
+        "al hilal sfc",
+        "al hilal riyadh",
+    },
+    "al hilal sfc": {
+        "al hilal",
+        "al hilal riyadh",
+    },
+    "pars jonoubi jam": {
+        "pars jonoubi jam bushehr",
+    },
+    "rayo vallecano": {
+        "rayo vallecano de madrid",
+    },
+    "malaga": {
+        "malaga cf",
+    },
+    "malaga cf": {
+        "malaga",
+    },
+}
 
-    return " ".join(
-        str(name or "").strip().casefold().split()
+# Club suffixes are removed only when they occur as separate
+# tokens at the beginning or end of a name.
+CLUB_DESIGNATORS = {
+    "fc", "cf", "afc", "sc", "fk", "sk",
+    "ac", "as", "cd", "ud", "rc",
+}
+
+
+def normalise_name(name):
+    """
+    Standardise a club name for comparison.
+
+    Removes accents and punctuation, normalises '&', and
+    ignores common club designators at the edges.
+    """
+    if name is None:
+        return ""
+
+    value = str(name).strip().casefold()
+
+    value = unicodedata.normalize("NFKD", value)
+    value = "".join(
+        character
+        for character in value
+        if not unicodedata.combining(character)
     )
+
+    value = value.replace("&", " and ")
+    value = re.sub(r"[^a-z0-9]+", " ", value)
+
+    tokens = value.split()
+
+    while tokens and tokens[0] in CLUB_DESIGNATORS:
+        tokens.pop(0)
+
+    while tokens and tokens[-1] in CLUB_DESIGNATORS:
+        tokens.pop()
+
+    return " ".join(tokens)
+
+
+def team_name_variants(name):
+    """Return the normalised name and explicitly configured aliases."""
+    normalised = normalise_name(name)
+
+    if not normalised:
+        return set()
+
+    variants = {normalised}
+
+    for alias in TEAM_NAME_ALIASES.get(normalised, set()):
+        variants.add(normalise_name(alias))
+
+    # Also include aliases that point back to this name.
+    for alias, targets in TEAM_NAME_ALIASES.items():
+        if normalised in {
+            normalise_name(target) for target in targets
+        }:
+            variants.add(normalise_name(alias))
+
+    return {variant for variant in variants if variant}
+
+
+def team_name_similarity(name_one, name_two):
+    """
+    Return a conservative similarity score from 0.0 to 1.0.
+
+    Exact normalised/alias matches score 1.0. Fuzzy matching
+    is used only as a candidate-ranking aid; it is not by
+    itself enough to accept a short or unrelated club name.
+    """
+    first = normalise_name(name_one)
+    second = normalise_name(name_two)
+
+    if not first or not second:
+        return 0.0
+
+    if first == second:
+        return 1.0
+
+    if team_name_variants(first).intersection(
+        team_name_variants(second)
+    ):
+        return 1.0
+
+    character_score = SequenceMatcher(
+        None, first, second
+    ).ratio()
+
+    first_tokens = set(first.split())
+    second_tokens = set(second.split())
+
+    if not first_tokens or not second_tokens:
+        return character_score
+
+    overlap = len(first_tokens.intersection(second_tokens))
+    token_score = (
+        2.0 * overlap
+        / (len(first_tokens) + len(second_tokens))
+    )
+
+    return max(character_score, token_score)
 
 
 def team_names_match(requested_name, api_team):
+    """
+    Compare a requested team with a TheSportsDB team record.
+
+    Supports strTeam and comma/semicolon/pipe-separated
+    strTeamAlternate values. Exact aliases and conservative
+    fuzzy matches are accepted.
+    """
+    if isinstance(api_team, dict):
+        official_name = api_team.get("strTeam") or ""
+        alternate = api_team.get("strTeamAlternate") or ""
+
+        candidates = [official_name]
+        candidates.extend(
+            part.strip()
+            for part in re.split(r"[,;|]", str(alternate))
+            if part.strip()
+        )
+    else:
+        candidates = [str(api_team or "")]
 
     requested = normalise_name(requested_name)
 
-    official = normalise_name(
-        api_team.get("strTeam")
+    if not requested:
+        return False
+
+    for candidate in candidates:
+        candidate_normalised = normalise_name(candidate)
+
+        if not candidate_normalised:
+            continue
+
+        if team_name_similarity(
+            requested, candidate_normalised
+        ) >= 0.92:
+            return True
+
+    return False
+
+
+def find_football_charts_team_name(requested_name, valid_matches):
+    """
+    Find the best supported team-name equivalent in a league's
+    Football Charts match records.
+
+    Fuzzy matching requires a high score and meaningful token
+    overlap. If the best two different clubs are too close,
+    the match is treated as ambiguous and fallback is used.
+    """
+    available_names = set()
+
+    for match in valid_matches:
+        home = match.get("home_team")
+        away = match.get("away_team")
+
+        if home:
+            available_names.add(str(home).strip())
+
+        if away:
+            available_names.add(str(away).strip())
+
+    requested = normalise_name(requested_name)
+
+    if not requested:
+        return None
+
+    requested_variants = team_name_variants(requested)
+    ranked = []
+
+    for candidate in available_names:
+        candidate_normalised = normalise_name(candidate)
+
+        if not candidate_normalised:
+            continue
+
+        candidate_variants = team_name_variants(
+            candidate_normalised
+        )
+
+        if requested_variants.intersection(candidate_variants):
+            score = 1.0
+        else:
+            score = team_name_similarity(
+                requested, candidate_normalised
+            )
+
+        # For non-alias fuzzy matches, require strong character
+        # similarity and at least one shared meaningful token.
+        if score < 0.92:
+            continue
+
+        requested_tokens = set(requested.split())
+        candidate_tokens = set(candidate_normalised.split())
+
+        if score < 1.0:
+            shared = requested_tokens.intersection(candidate_tokens)
+
+            if not shared:
+                continue
+
+            # Avoid matching short names to longer unrelated names.
+            if min(len(requested), len(candidate_normalised)) < 7:
+                continue
+
+        ranked.append((score, candidate))
+
+    ranked.sort(
+        key=lambda item: (item[0], len(item[1])),
+        reverse=True
     )
 
-    if requested == official:
-        return True
+    if not ranked:
+        return None
 
-    alternate = api_team.get("strTeamAlternate") or ""
+    best_score, best_name = ranked[0]
 
-    alternatives = [
-        normalise_name(name)
-        for name in alternate.split(",")
-    ]
+    if len(ranked) > 1:
+        second_score, second_name = ranked[1]
 
-    return requested in alternatives
+        same_club_aliases = bool(
+            team_name_variants(best_name).intersection(
+                team_name_variants(second_name)
+            )
+        )
+
+        if (
+            not same_club_aliases
+            and normalise_name(best_name)
+            != normalise_name(second_name)
+            and best_score - second_score < 0.04
+        ):
+            print(
+                f"Football Charts: ambiguous team match for "
+                f"{requested_name}: {best_name} / {second_name}. "
+                f"Using TheSportsDB fallback."
+            )
+            return None
+
+    return best_name, best_score
 
 
 # ============================================================
 # FOOTBALL CHARTS TEAM STATISTICS
+# IMPROVED NAME MATCHING
 # ============================================================
 
 def get_football_charts_team_stats(team, league_name):
@@ -321,26 +614,39 @@ def get_football_charts_team_stats(team, league_name):
 
     valid_matches = league_data.get("valid_matches", [])
 
-    target_team = normalise_name(team)
+    matched = find_football_charts_team_name(
+        team,
+        valid_matches
+    )
+
+    if not matched:
+        print(
+            f"Football Charts: no reliable team-name match "
+            f"found for {team}. Using TheSportsDB fallback."
+        )
+        return None
+
+    matched_name, match_score = matched
+    target_team = normalise_name(matched_name)
+
+    print(
+        f"Football Charts team match: {team} -> {matched_name} "
+        f"(similarity: {match_score * 100:.1f}%)"
+    )
 
     team_matches = []
 
     for match in valid_matches:
 
-        home_team = normalise_name(
-            match.get("home_team")
-        )
+        home_team = match.get("home_team")
+        away_team = match.get("away_team")
 
-        away_team = normalise_name(
-            match.get("away_team")
-        )
-
-        if home_team == target_team:
+        if team_names_match(matched_name, home_team):
 
             team_goals = match.get("home_goals")
             opponent_goals = match.get("away_goals")
 
-        elif away_team == target_team:
+        elif team_names_match(matched_name, away_team):
 
             team_goals = match.get("away_goals")
             opponent_goals = match.get("home_goals")
@@ -360,6 +666,8 @@ def get_football_charts_team_stats(team, league_name):
             "opponent_goals": opponent_goals
         })
 
+    # Newest matches first, preserving the existing recent-five
+    # statistics calculation below.
     team_matches.sort(
         key=lambda item: item["date"],
         reverse=True
@@ -368,9 +676,10 @@ def get_football_charts_team_stats(team, league_name):
     if len(team_matches) < MIN_TEAM_MATCHES:
 
         print(
-            f"Football Charts: insufficient exact-match "
-            f"statistics for {team}. "
-            f"Found {len(team_matches)}."
+            f"Football Charts: insufficient reliable statistics "
+            f"for {team}. Matched as {matched_name}; "
+            f"found {len(team_matches)} match(es), "
+            f"minimum required is {MIN_TEAM_MATCHES}."
         )
 
         return None
