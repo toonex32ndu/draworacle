@@ -172,15 +172,17 @@ LEAGUE_RATE = {
 # ============================================================
 
 def api_request(endpoint, params=None):
+    """Make a rate-limited request with bounded retries.
 
+    The final failed attempt never sleeps because there will be no
+    subsequent request. This prevents needless GitHub Actions delays.
+    """
     global last_request_time
 
     url = f"{BASE_URL}/{endpoint}"
 
     for attempt in range(1, MAX_RETRIES + 1):
-
         elapsed = time.time() - last_request_time
-
         if elapsed < REQUEST_DELAY:
             time.sleep(REQUEST_DELAY - elapsed)
 
@@ -190,61 +192,51 @@ def api_request(endpoint, params=None):
                 params=params,
                 timeout=REQUEST_TIMEOUT
             )
-
             last_request_time = time.time()
 
             if response.status_code == 429:
+                if attempt >= MAX_RETRIES:
+                    print(
+                        f"API rate limit reached for {endpoint}; "
+                        "retry limit exhausted."
+                    )
+                    break
 
-                retry_after = response.headers.get(
-                    "Retry-After"
-                )
-
+                retry_after = response.headers.get("Retry-After")
                 try:
-                    wait_time = max(5, int(retry_after))
+                    wait_time = max(5, min(int(retry_after), 60))
                 except (TypeError, ValueError):
-                    wait_time = 120
+                    wait_time = min(15 * attempt, 60)
 
                 print(
-                    f"API rate limit reached. "
-                    f"Waiting {wait_time} seconds..."
+                    f"API rate limit reached. Waiting {wait_time} "
+                    f"seconds before retry {attempt + 1}/{MAX_RETRIES}."
                 )
-
                 time.sleep(wait_time)
                 continue
 
             if response.status_code >= 500:
-
-                wait_time = 10 * attempt
-
+                if attempt >= MAX_RETRIES:
+                    print(f"API server error for {endpoint}; retry limit exhausted.")
+                    break
+                wait_time = 5 * attempt
                 print(
-                    f"API server error. "
-                    f"Retry {attempt}/{MAX_RETRIES} "
+                    f"API server error. Retry {attempt + 1}/{MAX_RETRIES} "
                     f"in {wait_time} seconds."
                 )
-
                 time.sleep(wait_time)
                 continue
 
             response.raise_for_status()
-
             data = response.json()
-
-            if isinstance(data, dict):
-                return data
-
-            return {}
+            return data if isinstance(data, dict) else {}
 
         except (RequestException, ValueError) as error:
-
-            print(
-                f"Request error for {endpoint}: {error}"
-            )
-
+            print(f"Request error for {endpoint}: {error}")
             if attempt < MAX_RETRIES:
-                time.sleep(5 * attempt)
+                time.sleep(3 * attempt)
 
     print(f"Could not retrieve endpoint: {endpoint}")
-
     return {}
 
 
@@ -627,7 +619,6 @@ def get_football_charts_team_stats(team, league_name):
         return None
 
     matched_name, match_score = matched
-    target_team = normalise_name(matched_name)
 
     print(
         f"Football Charts team match: {team} -> {matched_name} "
@@ -785,57 +776,64 @@ def get_effective_league_rate(league_name):
 # FIND TEAM ID - THESPORTSDB
 # ============================================================
 
-def get_team_id(team):
+def get_team_id(team, league_id=None):
+    """Find a verified TheSportsDB team ID.
 
-    cache_key = normalise_name(team)
+    A single search result is not automatically trusted: it must match
+    the requested club name. When TheSportsDB supplies a league ID,
+    reject a result that explicitly belongs to another league.
+    """
+    cache_key = (str(league_id or ""), normalise_name(team))
 
     if cache_key in team_id_cache:
         return team_id_cache[cache_key]
 
-    data = api_request(
-        "searchteams.php",
-        {"t": team}
-    )
-
+    data = api_request("searchteams.php", {"t": team})
     teams = data.get("teams") or []
 
     if not isinstance(teams, list):
         return None
 
-    selected_team = None
+    candidates = []
+    expected_league_id = str(league_id or "")
 
     for item in teams:
-
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not team_names_match(team, item):
             continue
 
-        if team_names_match(team, item):
-            selected_team = item
-            break
+        result_league_id = str(item.get("idLeague") or "")
+        if expected_league_id and result_league_id and result_league_id != expected_league_id:
+            continue
 
-    if selected_team is None and len(teams) == 1:
-        selected_team = teams[0]
+        official_name = item.get("strTeam") or ""
+        exact = normalise_name(team) == normalise_name(official_name)
+        candidates.append((1 if exact else 0, item))
 
-    if not selected_team:
-
+    if not candidates:
         print(
-            f"Team ID not found for: {team}"
+            f"No verified team ID found for {team}"
+            + (f" in league {league_id}." if league_id else ".")
         )
-
         return None
 
-    team_id = selected_team.get("idTeam")
+    # Prefer an exact official-name match over an alternate-name match.
+    candidates.sort(key=lambda candidate: candidate[0], reverse=True)
 
-    if not team_id:
+    # If multiple different clubs remain equally plausible, do not guess.
+    best_rank = candidates[0][0]
+    best = [item for rank, item in candidates if rank == best_rank]
+    distinct_ids = {str(item.get("idTeam") or "") for item in best}
+    distinct_ids.discard("")
+
+    if len(distinct_ids) != 1:
+        print(f"Ambiguous TheSportsDB team search for {team}; refusing to guess.")
         return None
 
-    team_id_cache[cache_key] = str(team_id)
+    team_id = next(iter(distinct_ids))
+    team_id_cache[cache_key] = team_id
 
-    print(
-        f"Found team ID for {team}: {team_id}"
-    )
-
-    return str(team_id)
+    print(f"Found verified team ID for {team}: {team_id}")
+    return team_id
 
 
 # ============================================================
@@ -1194,7 +1192,7 @@ def get_stats(
 
     # Second choice: TheSportsDB.
     if not team_id:
-        team_id = get_team_id(team)
+        team_id = get_team_id(team, league_id)
 
     if not team_id:
 
