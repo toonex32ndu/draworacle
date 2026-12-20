@@ -1,41 +1,51 @@
-"""DrawOracle historical prediction recording, settlement and validation.
+        else:
+            added += 1
+            rows.append(row)
+            by_id[prediction_id] = row
 
-This module records each category separately, settles completed fixtures using
-TheSportsDB event IDs, and produces transparent accuracy summaries. Scores are
-ranking scores, not calibrated probabilities.
-"""
+    return added, updated
 
-import csv
-import os
-import tempfile
-import time
-from collections import defaultdict
-from datetime import datetime, timezone
-from urllib.parse import quote
 
-import requests
+def _fetch_event(event_id):
+    global _last_request_at
+    elapsed = time.time() - _last_request_at
+    if elapsed < REQUEST_DELAY:
+        time.sleep(REQUEST_DELAY - elapsed)
+    url = f"{BASE_URL}/{API_KEY}/lookupevent.php"
+    try:
+        response = _session.get(url, params={"id": event_id}, timeout=REQUEST_TIMEOUT)
+        _last_request_at = time.time()
+        response.raise_for_status()
+        payload = response.json()
+        events = payload.get("events") or []
+        return events[0] if isinstance(events, list) and events and isinstance(events[0], dict) else None
+    except (requests.RequestException, ValueError) as error:
+        print(f"Tracker: result lookup failed for event {event_id}: {error}")
+        return None
 
-BASE_URL = "https://www.thesportsdb.com/api/v1/json"
-DEFAULT_API_KEY = "123"
-HISTORY_FILE = os.getenv("DRAWORACLE_HISTORY_FILE", "prediction_history.csv")
-REQUEST_TIMEOUT = 20
-REQUEST_DELAY = 1.0
-MAX_SETTLEMENT_LOOKUPS = 15
 
-CATEGORIES = ("draw", "non_draw", "btts")
-CATEGORY_MAP = {
-    "draws": "draw",
-    "non_draws": "non_draw",
-    "btts": "btts",
-}
+def _settle_row(row, event):
+    status = str(event.get("strStatus") or "").strip().casefold()
+    if status not in FINAL_STATUSES:
+        row["settlement_note"] = f"Event status is not final yet ({event.get('strStatus') or 'unknown'})."
+        return False
 
-FIELDS = [
-    "prediction_id", "event_id", "category", "league", "match",
-    "home", "away", "match_date", "predicted_at_utc", "score",
-    "home_latest_match", "away_latest_match", "home_source", "away_source",
-    "status", "actual_home_goals", "actual_away_goals", "outcome",
-    "hit", "settled_at_utc", "settlement_source", "settlement_note",
-]
+    try:
+        home_goals = int(event.get("intHomeScore"))
+        away_goals = int(event.get("intAwayScore"))
+    except (TypeError, ValueError):
+        row["settlement_note"] = "The event is marked final, but its scores are unavailable."
+        return False
 
-FINAL_STATUSES = {
-    "ft", "full time", "match finished", "finished", "after extra time",
+    if home_goals < 0 or away_goals < 0:
+        row["settlement_note"] = "Invalid negative score returned by provider."
+        return False
+
+    category = row.get("category")
+    if category == "draw":
+        outcome = "draw" if home_goals == away_goals else "not_draw"
+        hit = home_goals == away_goals
+    elif category == "non_draw":
+        outcome = "non_draw" if home_goals != away_goals else "draw"
+        hit = home_goals != away_goals
+    elif category == "btts":
