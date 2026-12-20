@@ -6,7 +6,7 @@ from difflib import SequenceMatcher
 
 import requests
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from requests.exceptions import RequestException
 
 from football_charts_stats import get_football_charts_stats
@@ -27,6 +27,7 @@ MAX_PREDICTIONS = 10
 MINIMUM_PASSED_CONDITIONS = 4
 RECENT_MATCH_LIMIT = 8
 MIN_TEAM_MATCHES = 3
+MAX_STAT_AGE_DAYS = 60
 SEASON_FALLBACK_ENABLED = True
 
 REQUEST_TIMEOUT = 25
@@ -787,6 +788,10 @@ def get_football_charts_team_stats(team, league_name):
         "avg_conceded": total_conceded / games,
         "draw": draws / games,
         "win": wins / games,
+        "btts": sum(
+            1 for match in recent
+            if match["goals"] > 0 and match["opponent_goals"] > 0
+        ) / games,
         "games": games,
         "matches_used": games,
         "latest_match_date": recent[0]["date"],
@@ -1351,6 +1356,10 @@ def get_stats(
         "avg_conceded": total_conceded / games,
         "draw": draws / games,
         "win": wins / games,
+        "btts": sum(
+            1 for match in recent
+            if match["goals"] > 0 and match["opponent_goals"] > 0
+        ) / games,
         "games": games,
         "matches_used": games,
         "latest_match_date": recent[0]["date"],
@@ -1698,6 +1707,54 @@ def load_football_charts():
 
 
 # ============================================================
+# DATA FRESHNESS AND ADDITIONAL MARKET SCREENS
+# ============================================================
+
+def stats_are_fresh(stats):
+    """Reject team statistics whose latest match is over 60 days old."""
+    value = stats.get("latest_match_date")
+    try:
+        latest = datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return False
+    age_days = (datetime.now(timezone.utc).date() - latest).days
+    return 0 <= age_days <= MAX_STAT_AGE_DAYS
+
+
+def additional_market_scores(home_stats, away_stats):
+    """Return independent experimental non-draw and BTTS screening scores."""
+    home_draw = float(home_stats.get("draw", 0))
+    away_draw = float(away_stats.get("draw", 0))
+    home_win = float(home_stats.get("win", 0))
+    away_win = float(away_stats.get("win", 0))
+
+    # A non-draw score requires positive decisive-result evidence from both
+    # teams; simply failing the draw screen is not sufficient.
+    decisive_rate = 1.0 - ((home_draw + away_draw) / 2.0)
+    win_activity = (home_win + away_win) / 2.0
+    scoring_activity = min(
+        1.0,
+        (float(home_stats.get("avg", 0)) + float(away_stats.get("avg", 0))) / 3.0
+    )
+    non_draw_score = 100.0 * (
+        0.50 * decisive_rate + 0.30 * win_activity + 0.20 * scoring_activity
+    )
+
+    home_btts = float(home_stats.get("btts", 0))
+    away_btts = float(away_stats.get("btts", 0))
+    home_attack = min(1.0, float(home_stats.get("avg", 0)) / 1.5)
+    away_attack = min(1.0, float(away_stats.get("avg", 0)) / 1.5)
+    home_defence = min(1.0, float(home_stats.get("avg_conceded", 0)) / 1.2)
+    away_defence = min(1.0, float(away_stats.get("avg_conceded", 0)) / 1.2)
+    btts_score = 100.0 * (
+        0.50 * ((home_btts + away_btts) / 2.0)
+        + 0.25 * ((home_attack + away_attack) / 2.0)
+        + 0.25 * ((home_defence + away_defence) / 2.0)
+    )
+    return round(non_draw_score, 1), round(btts_score, 1)
+
+
+# ============================================================
 # GENERATE DRAW PREDICTIONS
 # ============================================================
 
@@ -1707,204 +1764,142 @@ def generate_predictions():
     print("DRAWORACLE - 40-LEAGUE PREDICTION ENGINE")
     print("=" * 55)
 
-    # Load Football Charts before retrieving fixtures.
     load_football_charts()
-
     fixtures = get_fixtures()
 
-    results = []
-
+    draw_results = []
+    non_draw_results = []
+    btts_results = []
     skipped = 0
+    stale = 0
 
     print("\nStarting fixture analysis...")
 
     for number, fixture in enumerate(fixtures, 1):
-
-        print(
-            f"\nAnalysing [{number}/{len(fixtures)}]: "
-            f"{fixture['match']}"
-        )
+        print(f"\nAnalysing [{number}/{len(fixtures)}]: {fixture['match']}")
 
         home_stats = get_stats(
-            fixture["home"],
-            fixture.get("home_id"),
-            fixture["league_id"],
-            fixture["league"]
+            fixture["home"], fixture.get("home_id"),
+            fixture["league_id"], fixture["league"]
         )
-
         away_stats = get_stats(
-            fixture["away"],
-            fixture.get("away_id"),
-            fixture["league_id"],
-            fixture["league"]
+            fixture["away"], fixture.get("away_id"),
+            fixture["league_id"], fixture["league"]
         )
 
         if not home_stats or not away_stats:
-
-            print(
-                "Skipping: reliable statistics "
-                "not available for both teams."
-            )
-
+            print("Skipping: reliable statistics not available for both teams.")
             skipped += 1
             continue
 
+        if not stats_are_fresh(home_stats) or not stats_are_fresh(away_stats):
+            print(
+                "Skipping: at least one team's latest statistics are older "
+                f"than {MAX_STAT_AGE_DAYS} days or have an invalid date."
+            )
+            stale += 1
+            continue
+
         rate = fixture["league_rate"]
-
-        (
-            final_score,
-            passed,
-            elo_difference,
-            poisson_draw,
-            conditions
-        ) = screen(
-            home_stats,
-            away_stats,
-            rate
+        final_score, passed, elo_difference, poisson_draw, conditions = screen(
+            home_stats, away_stats, rate
+        )
+        non_draw_score, btts_score = additional_market_scores(
+            home_stats, away_stats
         )
 
-        print(
-            f"League draw rate: {rate * 100:.1f}%"
-        )
+        common = {
+            "match": fixture["match"],
+            "league": fixture["league"],
+            "date": fixture["date"],
+            "home_matches": home_stats.get("matches_used", home_stats.get("games", 0)),
+            "away_matches": away_stats.get("matches_used", away_stats.get("games", 0)),
+            "home_latest_match": home_stats.get("latest_match_date", "Unknown"),
+            "away_latest_match": away_stats.get("latest_match_date", "Unknown"),
+            "home_btts_rate": round(float(home_stats.get("btts", 0)) * 100, 1),
+            "away_btts_rate": round(float(away_stats.get("btts", 0)) * 100, 1),
+            "home_source": home_stats.get("source", "Unknown"),
+            "away_source": away_stats.get("source", "Unknown"),
+        }
 
-        print(
-            f"Home statistics source: "
-            f"{home_stats.get('source', 'Unknown')}"
-        )
+        print(f"League draw rate: {rate * 100:.1f}%")
+        print(f"Poisson draw estimate: {poisson_draw * 100:.1f}%")
+        print(f"Elo-like difference: {elo_difference:.2f}")
+        print(f"Draw screening score: {final_score:.1f}% ({passed}/4 conditions)")
+        print(f"Non-draw screening score: {non_draw_score:.1f}%")
+        print(f"GG/BTTS screening score: {btts_score:.1f}%")
 
-        print(
-            f"Away statistics source: "
-            f"{away_stats.get('source', 'Unknown')}"
-        )
-
-        print(
-            f"Poisson draw estimate: "
-            f"{poisson_draw * 100:.1f}%"
-        )
-
-        print(
-            f"Elo-like difference: "
-            f"{elo_difference:.2f}"
-        )
-
-        print(
-            f"Screening score: {final_score:.1f}%"
-        )
-
-        print(
-            f"Conditions passed: {passed}/4"
-        )
-
-        print(
-            "Condition results: "
-            f"League={conditions['league_rate']}, "
-            f"Poisson={conditions['poisson']}, "
-            f"Balance={conditions['elo']}, "
-            f"Score={conditions['score']}"
-        )
-
-        # All four conditions must pass.
         if passed == MINIMUM_PASSED_CONDITIONS:
-
-            results.append({
-                "match": fixture["match"],
-                "league": fixture["league"],
-                "date": fixture["date"],
+            draw_results.append({
+                **common,
                 "score": round(final_score, 1),
-                "elo_difference": round(
-                    elo_difference,
-                    2
-                ),
-                "league_draw_rate": round(
-                    rate * 100,
-                    1
-                ),
-                "poisson_draw": round(
-                    poisson_draw * 100,
-                    1
-                )
+                "elo_difference": round(elo_difference, 2),
+                "league_draw_rate": round(rate * 100, 1),
+                "poisson_draw": round(poisson_draw * 100, 1),
+                "conditions_passed": passed,
             })
 
-    # Highest screening score first.
-    results.sort(
-        key=lambda item: item["score"],
-        reverse=True
-    )
+        # Independent qualification: both teams must show meaningful recent
+        # decisive-result activity; a draw-screen failure alone never qualifies.
+        if (
+            non_draw_score >= 55.0
+            and (home_stats.get("win", 0) + away_stats.get("win", 0)) / 2 >= 0.20
+            and (home_stats.get("draw", 0) + away_stats.get("draw", 0)) / 2 <= 0.55
+        ):
+            non_draw_results.append({**common, "score": non_draw_score})
 
-    # Do not force 10 predictions.
-    top = results[:MAX_PREDICTIONS]
+        # GG means both teams to score (BTTS Yes); require evidence from both.
+        if (
+            btts_score >= 55.0
+            and home_stats.get("btts", 0) >= 0.30
+            and away_stats.get("btts", 0) >= 0.30
+            and home_stats.get("avg", 0) >= 0.65
+            and away_stats.get("avg", 0) >= 0.65
+        ):
+            btts_results.append({**common, "score": btts_score})
+
+    draw_results.sort(key=lambda item: item["score"], reverse=True)
+    non_draw_results.sort(key=lambda item: item["score"], reverse=True)
+    btts_results.sort(key=lambda item: item["score"], reverse=True)
+
+    report = {
+        "draws": draw_results[:MAX_PREDICTIONS],
+        "non_draws": non_draw_results[:MAX_PREDICTIONS],
+        "btts": btts_results[:MAX_PREDICTIONS],
+        "fixtures_examined": len(fixtures),
+        "fixtures_skipped": skipped,
+        "fixtures_stale": stale,
+        "max_stat_age_days": MAX_STAT_AGE_DAYS,
+    }
 
     print("\n" + "=" * 55)
     print("DRAWORACLE FINAL REPORT")
     print("=" * 55)
+    print(f"Competitions monitored: {len(LEAGUES)}")
+    print(f"Fixtures examined: {len(fixtures)}")
+    print(f"Fixtures skipped for missing statistics: {skipped}")
+    print(f"Fixtures skipped for stale statistics: {stale}")
+    print(f"Maximum statistics age: {MAX_STAT_AGE_DAYS} days")
+    print(f"Draw candidates: {len(report['draws'])}")
+    print(f"Non-draw candidates: {len(report['non_draws'])}")
+    print(f"GG/BTTS candidates: {len(report['btts'])}")
 
-    print(
-        f"Competitions monitored: {len(LEAGUES)}"
-    )
-
-    print(
-        f"Football Charts supported leagues: "
-        f"{len(FOOTBALL_CHARTS_LEAGUES)}"
-    )
-
-    print(
-        f"Football Charts loaded successfully: "
-        f"{len(football_charts_data)}"
-    )
-
-    print(
-        f"Fixtures examined: {len(fixtures)}"
-    )
-
-    print(
-        f"Fixtures skipped for missing statistics: "
-        f"{skipped}"
-    )
-
-    print(
-        f"Minimum valid matches required per team: "
-        f"{MIN_TEAM_MATCHES}"
-    )
-
-    print(
-        f"Maximum recent matches used per team: "
-        f"{RECENT_MATCH_LIMIT}"
-    )
-
-    print(
-        f"Qualifying matches: {len(results)}"
-    )
-
-    print(
-        f"Selected matches: {len(top)}"
-    )
-
-    if top:
-
-        print("\nTOP DRAW CANDIDATES")
-
-        for number, prediction in enumerate(top, 1):
-
+    for key, heading in (
+        ("draws", "MOST LIKELY DRAWS"),
+        ("non_draws", "MOST LIKELY NON-DRAWS"),
+        ("btts", "MOST LIKELY GG / BTTS YES"),
+    ):
+        print(f"\n{heading}")
+        for index, item in enumerate(report[key], 1):
             print(
-                f"{number}. {prediction['match']} | "
-                f"{prediction['league']} | "
-                f"{prediction['date']} | "
-                f"Score: {prediction['score']:.1f}%"
+                f"{index}. {item['match']} | {item['league']} | "
+                f"{item['date']} | Score: {item['score']:.1f}%"
             )
+        if not report[key]:
+            print("No matches met this category's screening criteria.")
 
-    else:
-
-        print(
-            "\nNo matches passed all four conditions."
-        )
-
-    print("\nNOTE:")
-    print(
-        "Screening scores are experimental model scores, "
-        "not guaranteed outcomes or calibrated probabilities."
-    )
-
-    return top
+    print("\nNOTE: Scores are experimental screening scores, not calibrated probabilities.")
+    return report
 
 
 # ============================================================
@@ -1917,8 +1912,5 @@ if __name__ == "__main__":
 
     print("\nDRAWORACLE TEST COMPLETE.")
 
-    if not predictions:
-
-        print(
-            "No qualifying predictions were generated."
-        )
+    if not predictions.get("draws") and not predictions.get("non_draws") and not predictions.get("btts"):
+        print("No qualifying predictions were generated in any category.")
