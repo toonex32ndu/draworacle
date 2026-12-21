@@ -1,0 +1,64 @@
+
+name: Test PropLine API Connection
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-api:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Test PropLine API
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import requests
+          import sys
+
+          api_key = os.getenv("PROPLINE_API_KEY")
+
+          if not api_key:
+              print("ERROR: PROPLINE_API_KEY is missing.")
+              sys.exit(1)
+
+          url = "https://api.prop-line.com/v1/sports"
+
+          try:
+              response = requests.get(
+                  url,
+                  headers={"X-API-Key": api_key},
+                  timeout=30
+              )
+
+              print("HTTP status:", response.status_code)
+
+              if response.status_code != 200:
+                  print("API response:", response.text[:1000])
+                  sys.exit(1)
+
+              sports = response.json()
+
+              print("\nSUCCESS: PropLine API connection works.")
+              print("\nAvailable soccer competitions:")
+
+              for sport in sports:
+                  key = sport.get("key", "")
+                  if "soccer" in key.lower():
+                      print("-", key)
+
+              print("\nAPI quota:")
+              print(
+                  "Remaining:",
+                  response.headers.get("X-Daily-Remaining", "Not provided")
+              )
+
+          except requests.RequestException as error:
+              print("Connection error:", error)
+              sys.exit(1)
+          PY
