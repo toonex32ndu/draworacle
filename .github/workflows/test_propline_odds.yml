@@ -1,0 +1,110 @@
+
+name: Test PropLine Bookmaker Odds
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-odds:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Test SportyBet and Bet9ja odds
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import requests
+
+          api_key = os.getenv("PROPLINE_API_KEY")
+
+          url = "https://api.prop-line.com/v1/sports/soccer_epl/odds"
+
+          params = {
+              "markets": "totals,both_teams_to_score",
+              "bookmakers": "sportybet_ng,bet9ja"
+          }
+
+          headers = {
+              "X-API-Key": api_key,
+              "Accept-Encoding": "gzip"
+          }
+
+          print("Requesting Premier League odds from PropLine...")
+
+          try:
+              response = requests.get(
+                  url,
+                  params=params,
+                  headers=headers,
+                  timeout=60
+              )
+
+              print("HTTP status:", response.status_code)
+              print("API requests remaining:",
+                    response.headers.get("X-Daily-Remaining", "Unknown"))
+
+              if response.status_code != 200:
+                  print(response.text[:1500])
+                  sys.exit(1)
+
+              data = response.json()
+
+              if isinstance(data, dict):
+                  events = data.get("events", [])
+              else:
+                  events = data
+
+              print("\nFixtures returned:", len(events))
+
+              counts = {
+                  "sportybet_ng": 0,
+                  "bet9ja": 0
+              }
+
+              for event in events:
+                  home = event.get("home_team", "Unknown")
+                  away = event.get("away_team", "Unknown")
+                  kickoff = event.get("commence_time", "Unknown")
+
+                  print(f"\n{home} vs {away}")
+                  print("Kickoff:", kickoff)
+
+                  for book in event.get("bookmakers", []):
+                      key = book.get("key", "")
+
+                      if key not in counts:
+                          continue
+
+                      counts[key] += 1
+                      print("\nBookmaker:", book.get("title", key))
+
+                      for market in book.get("markets", []):
+                          market_key = market.get("key", "")
+                          team = market.get("team")
+                          print("Market:", market_key,
+                                "| Team:", team,
+                                "| Updated:", market.get("last_update"))
+
+                          for outcome in market.get("outcomes", []):
+                              print(
+                                  "  Selection:", outcome.get("name"),
+                                  "| Point:", outcome.get("point"),
+                                  "| Price:", outcome.get("price")
+                              )
+
+              print("\n========== BOOKMAKER SUMMARY ==========")
+              print("SportyBet fixtures:", counts["sportybet_ng"])
+              print("Bet9ja fixtures:", counts["bet9ja"])
+
+              if not events:
+                  print("No upcoming Premier League fixtures returned.")
+
+              print("\nODDS TEST COMPLETED.")
+
+          except requests.RequestException as error:
+              print("Connection error:", error)
+              sys.exit(1)
+          PY
