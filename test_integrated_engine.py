@@ -6,6 +6,22 @@ import draworacle_engine as engine
 
 
 class IntegratedEngineTests(unittest.TestCase):
+    def test_competition_mapping_keeps_distinct_feeds_for_same_league(self):
+        competitions = [
+            {"key": "soccer_alias_one", "title": "English Premier League"},
+            {"key": "soccer_alias_two", "title": "English Premier League"},
+            {"key": "soccer_unknown", "title": "Unknown Competition"},
+        ]
+        leagues = [
+            {"idLeague": "4328", "strLeague": "English Premier League", "strSport": "Soccer"}
+        ]
+        mapped, unmapped = engine.map_propline_competitions(competitions, leagues)
+        self.assertEqual([item[0]["key"] for item in mapped], [
+            "soccer_alias_one", "soccer_alias_two"
+        ])
+        self.assertEqual(len({item[1]["idLeague"] for item in mapped}), 1)
+        self.assertEqual(unmapped, ["soccer_unknown"])
+
     def test_american_odds_conversion(self):
         self.assertAlmostEqual(engine.american_to_decimal(150), 2.5)
         self.assertAlmostEqual(engine.american_to_decimal(-200), 1.5)
