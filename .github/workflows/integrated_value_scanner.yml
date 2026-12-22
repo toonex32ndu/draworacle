@@ -32,7 +32,7 @@ jobs:
       - name: Install dependencies
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
-      - name: Run offline engine tests
+      - name: Run offline engine and evaluator tests
         run: python -m unittest -v test_integrated_engine.py test_value_history_report.py
 
       - name: Run integrated value scanner (paper-testing mode)
@@ -44,7 +44,16 @@ jobs:
           MAIL_USERNAME: ${{ secrets.MAIL_USERNAME }}
           MAIL_PASSWORD: ${{ secrets.MAIL_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
-          DRAWORACLE_SEND_EMAIL: "true"
+          DRAWORACLE_SEND_EMAIL: "false"
+
+      - name: Evaluate accumulated paper history
+        if: always()
+        run: |
+          if [ -f value_history.csv ]; then
+            python value_history_report.py value_history.csv
+          else
+            echo "No value_history.csv is available yet; historical evaluation will begin after the first successful scan."
+          fi
 
       - name: Save value history to the development branch
         if: always()
