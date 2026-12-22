@@ -6,6 +6,36 @@ import draworacle_engine as engine
 
 
 class IntegratedEngineTests(unittest.TestCase):
+    def test_history_keeps_first_prediction_snapshot(self):
+        original = {
+            "prediction_id": "event1|bet9ja|over_2_5",
+            "status": "pending",
+            "decimal_odds": "1.90",
+            "model_probability": "0.70",
+            "expected_value": "0.33",
+            "created_at_utc": "2026-12-22T06:00:00+00:00",
+            "thesportsdb_event_id": "",
+            "settlement_note": "No matching TheSportsDB event ID; automatic settlement unavailable.",
+        }
+        later_scan = {
+            **original,
+            "decimal_odds": "2.10",
+            "model_probability": "0.72",
+            "expected_value": "0.512",
+            "created_at_utc": "2026-12-22T07:00:00+00:00",
+            "thesportsdb_event_id": "98765",
+        }
+        rows = [original.copy()]
+        added, updated = engine._upsert_value_history(rows, [later_scan])
+        self.assertEqual(added, 0)
+        self.assertEqual(updated, 1)
+        self.assertEqual(rows[0]["decimal_odds"], "1.90")
+        self.assertEqual(rows[0]["model_probability"], "0.70")
+        self.assertEqual(rows[0]["expected_value"], "0.33")
+        self.assertEqual(rows[0]["created_at_utc"], "2026-12-22T06:00:00+00:00")
+        self.assertEqual(rows[0]["thesportsdb_event_id"], "98765")
+        self.assertEqual(rows[0]["settlement_note"], "Awaiting final result.")
+
     def test_competition_mapping_keeps_distinct_feeds_for_same_league(self):
         competitions = [
             {"key": "soccer_alias_one", "title": "English Premier League"},
