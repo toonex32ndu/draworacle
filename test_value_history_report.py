@@ -68,7 +68,7 @@ class ValueHistoryReportTests(unittest.TestCase):
 
     def test_calibration_bins_include_probability_one(self):
         report = evaluate_history([record(model_probability="1.0")])
-        self.assertEqual(report["calibration_bins"][0]["range"], "100%-100%")
+        self.assertEqual(report["calibration_bins"][0]["range"], "90%-100%")
 
 
 if __name__ == "__main__":
