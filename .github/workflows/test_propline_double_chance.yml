@@ -1,0 +1,228 @@
+
+name: Test PropLine Double Chance
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-double-chance:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Test Double Chance odds
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import requests
+
+          API_KEY = os.getenv("PROPLINE_API_KEY")
+          BASE_URL = "https://api.prop-line.com/v1"
+          SPORT = "soccer_epl"
+
+          if not API_KEY:
+              print("ERROR: PROPLINE_API_KEY is missing.")
+              sys.exit(1)
+
+          headers = {
+              "X-API-Key": API_KEY,
+              "Accept": "application/json",
+              "Accept-Encoding": "gzip"
+          }
+
+          print("=" * 65)
+          print("DRAWORACLE - DOUBLE CHANCE DIAGNOSTIC")
+          print("=" * 65)
+
+          # STEP 1: Retrieve upcoming fixtures.
+          events_url = f"{BASE_URL}/sports/{SPORT}/events"
+
+          try:
+              response = requests.get(
+                  events_url,
+                  headers=headers,
+                  timeout=30
+              )
+
+              print("\nEvents HTTP status:", response.status_code)
+              response.raise_for_status()
+              events = response.json()
+
+          except Exception as error:
+              print("Fixture request failed:", error)
+              sys.exit(1)
+
+          if not isinstance(events, list) or not events:
+              print("No upcoming EPL fixtures returned.")
+              sys.exit(0)
+
+          events.sort(
+              key=lambda event: event.get("commence_time", "")
+          )
+
+          event = events[0]
+
+          event_id = event.get("id")
+          home = event.get("home_team", "Unknown home team")
+          away = event.get("away_team", "Unknown away team")
+
+          if not event_id:
+              print("ERROR: Fixture has no event ID.")
+              sys.exit(1)
+
+          print("\nSelected fixture:")
+          print(f"{home} vs {away}")
+          print("Event ID:", event_id)
+          print("Kick-off:", event.get("commence_time"))
+
+          # STEP 2: Request Double Chance odds.
+          odds_url = (
+              f"{BASE_URL}/sports/{SPORT}/events/{event_id}/odds"
+          )
+
+          params = {
+              "markets": "double_chance",
+              "bookmakers": "sportybet_ng,bet9ja"
+          }
+
+          try:
+              response = requests.get(
+                  odds_url,
+                  headers=headers,
+                  params=params,
+                  timeout=30
+              )
+
+              print("\nOdds HTTP status:", response.status_code)
+              response.raise_for_status()
+              data = response.json()
+
+          except Exception as error:
+              print("Odds request failed:", error)
+              sys.exit(1)
+
+          bookmakers = data.get("bookmakers", [])
+
+          if not bookmakers:
+              print("\nNo bookmaker odds returned.")
+              sys.exit(0)
+
+          expected_books = {
+              "sportybet_ng": "SportyBet NG",
+              "bet9ja": "Bet9ja"
+          }
+
+          found_books = set()
+          one_x_found = set()
+
+          print("\n" + "=" * 65)
+          print("DOUBLE CHANCE MARKET RESULTS")
+          print("=" * 65)
+
+          for bookmaker in bookmakers:
+
+              book_key = bookmaker.get("key", "unknown")
+
+              if book_key not in expected_books:
+                  continue
+
+              found_books.add(book_key)
+
+              print(
+                  "\nBOOKMAKER:",
+                  expected_books[book_key]
+              )
+
+              for market in bookmaker.get("markets", []):
+
+                  if market.get("key") != "double_chance":
+                      continue
+
+                  print("\nMarket key:", market.get("key"))
+                  print("Description:", market.get("description"))
+
+                  for outcome in market.get("outcomes", []):
+
+                      name = str(outcome.get("name", ""))
+                      price = outcome.get("price")
+
+                      print(
+                          "  Selection:",
+                          name,
+                          "| American odds:",
+                          price
+                      )
+
+                      normalized = name.lower().strip()
+
+                      is_one_x = (
+                          normalized in {
+                              "1x",
+                              "home or draw",
+                              "home/draw",
+                              "home - draw"
+                          }
+                          or (
+                              "home" in normalized
+                              and "draw" in normalized
+                              and "away" not in normalized
+                          )
+                      )
+
+                      if is_one_x and price is not None:
+                          one_x_found.add(book_key)
+
+          # STEP 3: Report results.
+          print("\n" + "=" * 65)
+          print("FINAL DIAGNOSTIC SUMMARY")
+          print("=" * 65)
+
+          for book_key, book_name in expected_books.items():
+
+              if book_key in one_x_found:
+                  print(
+                      f"{book_name}: 1X HOME OR DRAW ODDS FOUND"
+                  )
+
+              elif book_key in found_books:
+                  print(
+                      f"{book_name}: Book returned, "
+                      "but 1X selection was not identified."
+                  )
+
+              else:
+                  print(
+                      f"{book_name}: No odds returned."
+                  )
+
+          if len(one_x_found) == 2:
+              print(
+                  "\nSUCCESS: Both bookmakers returned "
+                  "Home or Draw odds."
+              )
+          elif one_x_found:
+              print(
+                  "\nPARTIAL SUCCESS: At least one bookmaker "
+                  "returned Home or Draw odds."
+              )
+          else:
+              print(
+                  "\nNO CONFIRMED 1X ODDS FOUND "
+                  "FOR THIS FIXTURE."
+              )
+
+          print("\nDiagnostic completed.")
+          PY
