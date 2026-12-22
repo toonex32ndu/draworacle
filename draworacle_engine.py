@@ -2277,21 +2277,34 @@ def _history_write(rows):
         raise
 
 def _upsert_value_history(rows, new_rows):
+    """Keep the first-seen odds/probability snapshot for each prediction.
+
+    Later scans may fill missing settlement metadata, but must not rewrite
+    the original price, model estimate, EV, or creation timestamp.
+    """
     by_id = {row.get("prediction_id"): row for row in rows}
     added = 0
     updated = 0
     for item in new_rows:
         key = item["prediction_id"]
         existing = by_id.get(key)
-        if existing and str(existing.get("status", "pending")).casefold() == "settled":
-            continue
         if existing:
-            existing.update(item)
-            updated += 1
-        else:
-            rows.append(item)
-            by_id[key] = item
-            added += 1
+            if str(existing.get("status", "pending")).casefold() == "settled":
+                continue
+            # Only enrich missing event-settlement metadata. Keep the original
+            # prediction snapshot immutable for honest historical evaluation.
+            for field in ("thesportsdb_event_id",):
+                if not existing.get(field) and item.get(field):
+                    existing[field] = item[field]
+                    updated += 1
+            if existing.get("settlement_note", "").startswith(
+                "No matching TheSportsDB event ID"
+            ) and item.get("thesportsdb_event_id"):
+                existing["settlement_note"] = "Awaiting final result."
+            continue
+        rows.append(item)
+        by_id[key] = item
+        added += 1
     return added, updated
 
 def settle_value_history(rows, max_lookups=30):
