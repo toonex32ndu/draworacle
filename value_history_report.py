@@ -56,10 +56,23 @@ def _metrics(records):
     }
 
 
+def _unique_forecasts(records):
+    """Deduplicate the same model forecast repeated across bookmaker quotes."""
+    unique = {}
+    for item in records:
+        row = item[0]
+        event_id = str(row.get("provider_event_id") or row.get("prediction_id") or "").strip()
+        market = str(row.get("market") or "").strip()
+        key = (event_id, market) if event_id else (str(row.get("prediction_id") or id(row)), market)
+        unique.setdefault(key, item)
+    return list(unique.values())
+
+
 def evaluate_history(rows):
     """Return strategy ROI and forecast diagnostics, split by bookmaker/market."""
     settled = _settled_records(rows)
     qualified = [item for item in settled if str(item[0].get("qualifies", "")).strip() == "1"]
+    unique_forecasts = _unique_forecasts(settled)
 
     def group(records, key):
         buckets = defaultdict(list)
@@ -71,12 +84,14 @@ def evaluate_history(rows):
         "settled_priced": len(settled),
         "settled_qualified": len(qualified),
         "all_priced": _metrics(settled),
+        "unique_forecasts": _metrics(unique_forecasts),
+        "unique_forecast_count": len(unique_forecasts),
         "qualified_strategy": _metrics(qualified),
         "qualified_by_bookmaker": group(qualified, "bookmaker"),
         "qualified_by_market": group(qualified, "market"),
         "forecast_by_bookmaker": group(settled, "bookmaker"),
         "forecast_by_market": group(settled, "market"),
-        "calibration_bins": calibration_bins(settled),
+        "calibration_bins": calibration_bins(unique_forecasts),
     }
 
 
@@ -128,7 +143,9 @@ def print_report(report):
     print("=" * 58)
     print(f"Settled priced bookmaker records: {report['settled_priced']}")
     print(f"Settled qualifying selections: {report['settled_qualified']}")
+    print(f"Unique settled fixture-market forecasts: {report['unique_forecast_count']}")
     _show_metrics("QUALIFYING VALUE STRATEGY (ROI)", report["qualified_strategy"])
+    _show_metrics("UNIQUE FORECAST DIAGNOSTICS (one forecast per fixture/market)", report["unique_forecasts"])
     for book, metrics in report["qualified_by_bookmaker"].items():
         _show_metrics(f"Qualified selections - {book}", metrics)
     for market, metrics in report["qualified_by_market"].items():
