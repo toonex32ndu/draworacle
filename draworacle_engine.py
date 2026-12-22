@@ -2347,6 +2347,24 @@ def settle_value_history(rows, max_lookups=30):
         settled += 1
     return lookups, settled
 
+def map_propline_competitions(competitions, leagues):
+    """Map every PropLine key independently; do not drop aliases sharing a league ID.
+
+    Different PropLine keys can be separate odds feeds even when their
+    historical-statistics lookup resolves to the same TheSportsDB league.
+    Duplicate fixtures are handled later using provider event IDs.
+    """
+    mapped = []
+    unmapped = []
+    for sport in competitions:
+        league = resolve_thesportsdb_league(sport, leagues)
+        if league:
+            mapped.append((sport, league))
+        else:
+            unmapped.append(sport.get("key", "unknown"))
+    return mapped, unmapped
+
+
 def scan_value_opportunities():
     api_key = os.getenv("PROPLINE_API_KEY", "").strip()
     if not api_key:
@@ -2374,19 +2392,9 @@ def scan_value_opportunities():
     print("TheSportsDB soccer leagues available for mapping:", len(thesportsdb_leagues))
     load_football_charts()
 
-    mapped = []
-    unmapped = []
-    seen_league_ids = set()
-    for sport in competitions:
-        league = resolve_thesportsdb_league(sport, thesportsdb_leagues)
-        if not league:
-            unmapped.append(sport.get("key", "unknown"))
-            continue
-        league_id = str(league.get("idLeague"))
-        if league_id in seen_league_ids:
-            continue
-        seen_league_ids.add(league_id)
-        mapped.append((sport, league))
+    mapped, unmapped = map_propline_competitions(
+        competitions, thesportsdb_leagues
+    )
 
     print("Competitions mapped to TheSportsDB:", len(mapped))
     print("Competitions not mapped to a historical-statistics league:", len(unmapped))
@@ -2398,8 +2406,11 @@ def scan_value_opportunities():
     skipped_no_stats = 0
     skipped_stale_stats = 0
     market_prices_seen = 0
+    competitions_scanned = 0
+    processed_event_league_pairs = set()
 
     for index, (sport, league) in enumerate(mapped, 1):
+        competitions_scanned += 1
         sport_key = str(sport.get("key"))
         league_id = str(league.get("idLeague"))
         league_name = str(league.get("strLeague"))
@@ -2426,6 +2437,13 @@ def scan_value_opportunities():
             provider_event_id = str(event.get("id") or "").strip()
             if not home or not away or not provider_event_id:
                 continue
+
+            # The same provider event may appear under aliased competition
+            # keys. Analyse it once per historical-statistics league.
+            event_identity = (provider_event_id, league_id)
+            if event_identity in processed_event_league_pairs:
+                continue
+            processed_event_league_pairs.add(event_identity)
 
             fixtures_discovered += 1
             home_stats = get_stats(home, None, league_id, league_name)
@@ -2518,6 +2536,7 @@ def scan_value_opportunities():
     summary = {
         "competitions_discovered": len(competitions),
         "competitions_mapped": len(mapped),
+        "competitions_scanned": competitions_scanned,
         "unmapped_competitions": unmapped,
         "fixtures_discovered": fixtures_discovered,
         "fixtures_analysed": fixtures_analysed,
@@ -2539,6 +2558,7 @@ def format_integrated_report(opportunities, summary, settlement_summary=None):
         "DATA SUMMARY",
         f"PropLine soccer competitions discovered: {summary.get('competitions_discovered', 0)}",
         f"Competitions mapped to historical statistics: {summary.get('competitions_mapped', 0)}",
+        f"Mapped competition feeds scanned: {summary.get('competitions_scanned', 0)}",
         f"Upcoming fixtures with odds discovered: {summary.get('fixtures_discovered', 0)}",
         f"Fixtures analysed: {summary.get('fixtures_analysed', 0)}",
         f"Skipped - missing statistics: {summary.get('skipped_no_stats', 0)}",
