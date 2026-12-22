@@ -1,0 +1,33 @@
+name: DrawOracle Integrated Engine Tests
+
+on:
+  push:
+    branches:
+      - integrated-engine-development
+    paths:
+      - "draworacle_engine.py"
+      - "football_charts_stats.py"
+      - "test_integrated_engine.py"
+      - "requirements.txt"
+      - ".github/workflows/draworacle_engine_tests.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out development branch
+        uses: actions/checkout@v4
+        with:
+          ref: integrated-engine-development
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run offline calculation and market tests
+        run: python -m unittest -v test_integrated_engine.py
