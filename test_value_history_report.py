@@ -61,6 +61,17 @@ class ValueHistoryReportTests(unittest.TestCase):
         self.assertIsNone(report["all_priced"]["hit_rate"])
         self.assertEqual(report["calibration_bins"], [])
 
+    def test_calibration_deduplicates_same_fixture_market_across_books(self):
+        rows = [
+            record(provider_event_id="fixture-1", bookmaker="bet9ja", model_probability="0.8", hit="1"),
+            record(provider_event_id="fixture-1", bookmaker="sportybet_ng", model_probability="0.8", hit="1"),
+            record(provider_event_id="fixture-2", bookmaker="bet9ja", model_probability="0.6", hit="0"),
+        ]
+        report = evaluate_history(rows)
+        self.assertEqual(report["settled_priced"], 3)
+        self.assertEqual(report["unique_forecast_count"], 2)
+        self.assertAlmostEqual(report["unique_forecasts"]["brier"], (0.2 ** 2 + 0.6 ** 2) / 2)
+
     def test_no_rows_returns_empty_metrics(self):
         report = evaluate_history([])
         self.assertEqual(report["settled_qualified"], 0)
