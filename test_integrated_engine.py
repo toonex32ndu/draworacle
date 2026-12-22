@@ -1,0 +1,77 @@
+"""Offline unit tests for DrawOracle's integrated value-engine calculations."""
+
+import unittest
+
+import draworacle_engine as engine
+
+
+class IntegratedEngineTests(unittest.TestCase):
+    def test_american_odds_conversion(self):
+        self.assertAlmostEqual(engine.american_to_decimal(150), 2.5)
+        self.assertAlmostEqual(engine.american_to_decimal(-200), 1.5)
+        self.assertIsNone(engine.american_to_decimal(0))
+        self.assertIsNone(engine.american_to_decimal("invalid"))
+
+    def test_probability_outputs_are_bounded(self):
+        home = {"avg": 1.6, "avg_conceded": 1.0}
+        away = {"avg": 1.1, "avg_conceded": 1.4}
+        result = engine.calculate_market_probabilities(home, away)
+        for market in ("home_or_draw_1x", "btts_yes", "over_2_5"):
+            self.assertGreaterEqual(result[market], 0.0)
+            self.assertLessEqual(result[market], 1.0)
+        self.assertEqual(result["probability_status"], "PROVISIONAL_UNCALIBRATED")
+
+    def test_double_chance_matches_home_and_draw(self):
+        bookmaker = {
+            "markets": [{
+                "key": "double_chance",
+                "outcomes": [
+                    {"name": "Aston Villa/Draw", "price": -286},
+                    {"name": "Aston Villa/Leeds Utd", "price": -312},
+                    {"name": "Leeds United/Draw", "price": -156},
+                ],
+            }]
+        }
+        prices = engine.extract_bookmaker_market_prices(
+            bookmaker, "Aston Villa", "Leeds United"
+        )
+        self.assertEqual(prices.get("home_or_draw_1x"), -286)
+
+    def test_over_25_requires_match_total(self):
+        bookmaker = {
+            "markets": [{
+                "key": "totals",
+                "team": None,
+                "outcomes": [
+                    {"name": "Over", "point": 2.5, "price": -110},
+                    {"name": "Under", "point": 2.5, "price": -105},
+                ],
+            }]
+        }
+        self.assertEqual(
+            engine.extract_bookmaker_market_prices(
+                bookmaker, "Home FC", "Away FC"
+            ).get("over_2_5"),
+            -110,
+        )
+
+    def test_team_specific_totals_are_ignored(self):
+        bookmaker = {
+            "markets": [{
+                "key": "totals",
+                "team": "Home FC",
+                "outcomes": [
+                    {"name": "Over", "point": 2.5, "price": -110},
+                ],
+            }]
+        }
+        self.assertNotIn(
+            "over_2_5",
+            engine.extract_bookmaker_market_prices(
+                bookmaker, "Home FC", "Away FC"
+            ),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
