@@ -1917,7 +1917,8 @@ def generate_predictions():
 
 PROPLINE_BASE_URL = "https://api.prop-line.com/v1"
 PROPLINE_BOOKMAKERS = ("sportybet_ng", "bet9ja")
-VALUE_HISTORY_FILE = os.getenv("DRAWORACLE_VALUE_HISTORY_FILE", "value_history.csv")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+VALUE_HISTORY_FILE = os.path.abspath(os.getenv("DRAWORACLE_VALUE_HISTORY_FILE", os.path.join(BASE_DIR, "value_history.csv")))
 VALUE_THRESHOLDS = {
     "home_or_draw_1x": 0.80,
     "btts_yes": 0.68,
@@ -2365,8 +2366,9 @@ def scan_value_opportunities():
             "competitions_discovered": 0, "competitions_mapped": 0,
             "fixtures_discovered": 0, "fixtures_analysed": 0,
             "skipped_no_stats": 0, "skipped_stale_stats": 0,
+            "market_prices_seen": 0, "opportunities": 0,
             "unmapped_competitions": [],
-        }
+        }, []
 
     thesportsdb_leagues = get_thesportsdb_soccer_leagues()
     print("TheSportsDB soccer leagues available for mapping:", len(thesportsdb_leagues))
