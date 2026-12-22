@@ -1,0 +1,196 @@
+
+name: Test PropLine Team Totals
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test-team-totals:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Test team-specific totals
+        env:
+          PROPLINE_API_KEY: ${{ secrets.PROPLINE_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+          import requests
+
+          API_KEY = os.getenv("PROPLINE_API_KEY")
+          BASE_URL = "https://api.prop-line.com/v1"
+          SPORT = "soccer_epl"
+
+          if not API_KEY:
+              print("ERROR: PROPLINE_API_KEY is missing.")
+              sys.exit(1)
+
+          headers = {
+              "X-API-Key": API_KEY,
+              "Accept": "application/json"
+          }
+
+          print("=" * 65)
+          print("DRAWORACLE - PROPLINE TEAM TOTALS DIAGNOSTIC")
+          print("=" * 65)
+
+          # Step 1: Retrieve upcoming Premier League fixtures.
+          events_url = f"{BASE_URL}/sports/{SPORT}/events"
+
+          try:
+              response = requests.get(
+                  events_url,
+                  headers=headers,
+                  timeout=30
+              )
+
+              print("\nEvents HTTP status:", response.status_code)
+              response.raise_for_status()
+              events = response.json()
+
+          except Exception as error:
+              print("Could not retrieve fixtures:", error)
+              sys.exit(1)
+
+          if not isinstance(events, list) or not events:
+              print("No upcoming Premier League fixtures returned.")
+              sys.exit(0)
+
+          # Select the earliest upcoming fixture.
+          events.sort(
+              key=lambda event: event.get("commence_time", "")
+          )
+
+          event = events[0]
+
+          event_id = event.get("id")
+          home = event.get("home_team", "Unknown home team")
+          away = event.get("away_team", "Unknown away team")
+
+          if not event_id:
+              print("ERROR: Selected fixture has no event ID.")
+              sys.exit(1)
+
+          print("\nSelected fixture:")
+          print(f"{home} vs {away}")
+          print("Event ID:", event_id)
+          print("Kick-off:", event.get("commence_time"))
+
+          # Step 2: Retrieve totals odds for the selected fixture.
+          odds_url = (
+              f"{BASE_URL}/sports/{SPORT}/events/{event_id}/odds"
+          )
+
+          params = {
+              "markets": "totals",
+              "bookmakers": "sportybet_ng,bet9ja"
+          }
+
+          try:
+              response = requests.get(
+                  odds_url,
+                  headers=headers,
+                  params=params,
+                  timeout=30
+              )
+
+              print("\nOdds HTTP status:", response.status_code)
+              response.raise_for_status()
+              data = response.json()
+
+          except Exception as error:
+              print("Could not retrieve fixture odds:", error)
+              sys.exit(1)
+
+          bookmakers = data.get("bookmakers", [])
+
+          if not bookmakers:
+              print("\nNo bookmaker odds returned.")
+              sys.exit(0)
+
+          team_total_count = 0
+          match_total_count = 0
+
+          print("\n" + "=" * 65)
+          print("RETURNED TOTALS MARKETS")
+          print("=" * 65)
+
+          for bookmaker in bookmakers:
+
+              book_key = bookmaker.get("key", "unknown")
+
+              print(f"\nBOOKMAKER: {book_key}")
+
+              for market in bookmaker.get("markets", []):
+
+                  if market.get("key") != "totals":
+                      continue
+
+                  team = market.get("team")
+
+                  if team == home:
+                      market_type = "HOME TEAM TOTAL"
+                      team_total_count += 1
+
+                  elif team == away:
+                      market_type = "AWAY TEAM TOTAL"
+                      team_total_count += 1
+
+                  elif team is None:
+                      market_type = "MATCH TOTAL"
+                      match_total_count += 1
+
+                  else:
+                      market_type = "OTHER TEAM TOTAL"
+                      team_total_count += 1
+
+                  print("\n  Market type:", market_type)
+                  print("  Team field:", team)
+                  print("  Description:", market.get("description"))
+
+                  for outcome in market.get("outcomes", []):
+
+                      print(
+                          "    Outcome:",
+                          outcome.get("name"),
+                          "| Goal line:",
+                          outcome.get("point"),
+                          "| American odds:",
+                          outcome.get("price")
+                      )
+
+          print("\n" + "=" * 65)
+          print("DIAGNOSTIC SUMMARY")
+          print("=" * 65)
+
+          print("Team-total market rows:", team_total_count)
+          print("Match-total market rows:", match_total_count)
+
+          if team_total_count > 0:
+              print(
+                  "\nSUCCESS: Team-specific totals were returned."
+              )
+          else:
+              print(
+                  "\nNO TEAM TOTALS FOUND for this fixture."
+              )
+              print(
+                  "This does not prove they are unavailable "
+                  "for all fixtures."
+              )
+
+          print("\nDiagnostic completed.")
+
+          PY
