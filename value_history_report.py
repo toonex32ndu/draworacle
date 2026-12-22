@@ -74,9 +74,6 @@ def evaluate_history(rows):
         "qualified_strategy": _metrics(qualified),
         "qualified_by_bookmaker": group(qualified, "bookmaker"),
         "qualified_by_market": group(qualified, "market"),
-        "qualified_by_bookmaker_market": group(
-            qualified, "_bookmaker_market"
-        ),
         "forecast_by_bookmaker": group(settled, "bookmaker"),
         "forecast_by_market": group(settled, "market"),
         "calibration_bins": calibration_bins(settled),
