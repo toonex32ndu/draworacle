@@ -12,6 +12,7 @@ on:
       - "test_value_history_report.py"
       - "requirements.txt"
       - ".github/workflows/draworacle_engine_tests.yml"
+      - ".github/workflows/integrated_value_scanner.yml"
   workflow_dispatch:
 
 jobs:
