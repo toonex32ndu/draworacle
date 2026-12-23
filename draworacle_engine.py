@@ -17,7 +17,7 @@ from football_charts_stats import get_football_charts_stats
 
 
 # ============================================================
-# DRAWORACLE - 40 LEAGUE PREDICTION ENGINE
+# DRAWORACLE - FIXTURE AND VALUE PREDICTION ENGINE
 # ============================================================
 
 API_KEY = os.getenv("THESPORTSDB_API_KEY", "123").strip() or "123"
@@ -1715,14 +1715,36 @@ def load_football_charts():
 # ============================================================
 
 def stats_are_fresh(stats):
-    """Reject team statistics whose latest match is over 60 days old."""
-    value = stats.get("latest_match_date")
+    """Require the entire team sample to fall within the 60-day window."""
+    if not isinstance(stats, dict):
+        return False
+
     try:
-        latest = datetime.strptime(str(value)[:10], "%Y-%m-%d").date()
+        latest = datetime.strptime(
+            str(stats.get("latest_match_date"))[:10], "%Y-%m-%d"
+        ).date()
+        oldest = datetime.strptime(
+            str(stats.get("oldest_match_date"))[:10], "%Y-%m-%d"
+        ).date()
     except (TypeError, ValueError):
         return False
-    age_days = (datetime.now(timezone.utc).date() - latest).days
-    return 0 <= age_days <= MAX_STAT_AGE_DAYS
+
+    matches_used = stats.get("matches_used", stats.get("games", 0))
+    try:
+        matches_used = int(matches_used)
+    except (TypeError, ValueError):
+        return False
+
+    today = datetime.now(timezone.utc).date()
+    latest_age = (today - latest).days
+    oldest_age = (today - oldest).days
+
+    return (
+        matches_used >= MIN_TEAM_MATCHES
+        and oldest <= latest
+        and 0 <= latest_age <= MAX_STAT_AGE_DAYS
+        and 0 <= oldest_age <= MAX_STAT_AGE_DAYS
+    )
 
 
 def additional_market_scores(home_stats, away_stats):
@@ -2042,17 +2064,65 @@ def get_propline_soccer_competitions():
     ]
 
 def get_thesportsdb_soccer_leagues():
+    """Combine the live catalogue with DrawOracle's existing verified league IDs.
+
+    The live catalogue can be incomplete on some API responses. The curated
+    LEAGUES entries are a fallback catalogue, not a limit on discovered feeds.
+    Live records take precedence when an ID or normalised league name overlaps.
+    """
     payload = api_request("all_leagues.php")
-    leagues = payload.get("leagues") or []
-    return [
-        item for item in leagues
-        if isinstance(item, dict)
-        and str(item.get("strSport", "")).casefold() == "soccer"
-        and item.get("idLeague")
-        and item.get("strLeague")
-    ]
+    live_leagues = payload.get("leagues") or []
+
+    combined = []
+    seen_ids = set()
+    seen_names = set()
+
+    for item in live_leagues:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("strSport", "")).casefold() != "soccer":
+            continue
+        league_id = str(item.get("idLeague") or "").strip()
+        league_name = str(item.get("strLeague") or "").strip()
+        if not league_id or not league_name:
+            continue
+        name_key = normalise_name(league_name)
+        if league_id in seen_ids or name_key in seen_names:
+            continue
+        combined.append({
+            **item,
+            "idLeague": league_id,
+            "strLeague": league_name,
+            "strSport": "Soccer",
+        })
+        seen_ids.add(league_id)
+        seen_names.add(name_key)
+
+    for league_id, league_name in LEAGUES:
+        league_id = str(league_id).strip()
+        league_name = str(league_name).strip()
+        name_key = normalise_name(league_name)
+        if not league_id or not name_key:
+            continue
+        if league_id in seen_ids or name_key in seen_names:
+            continue
+        combined.append({
+            "idLeague": league_id,
+            "strLeague": league_name,
+            "strSport": "Soccer",
+        })
+        seen_ids.add(league_id)
+        seen_names.add(name_key)
+
+    return combined
 
 def resolve_thesportsdb_league(sport, leagues):
+    """Resolve only exact normalised names or explicitly verified aliases.
+
+    Partial/fuzzy matching can confuse competitions with different tiers,
+    such as Greek Super League 1 and Greek Super League 2. An unresolved
+    competition is safer than using another competition's statistics.
+    """
     key = str(sport.get("key") or "").strip()
     title = str(sport.get("title") or sport.get("name") or "").strip()
     candidates = []
@@ -2062,42 +2132,18 @@ def resolve_thesportsdb_league(sport, leagues):
 
     for candidate in candidates:
         wanted = normalise_name(candidate)
+        if not wanted:
+            continue
         exact = [
             league for league in leagues
             if normalise_name(league.get("strLeague")) == wanted
         ]
         if len(exact) == 1:
             return exact[0]
-        partial = [
-            league for league in leagues
-            if wanted and (
-                wanted in normalise_name(league.get("strLeague"))
-                or normalise_name(league.get("strLeague")) in wanted
-            )
-        ]
-        if len(partial) == 1:
-            return partial[0]
+        if len(exact) > 1:
+            # Duplicate names with different IDs are ambiguous.
+            return None
 
-    # Conservative fallback: accept only a unique strong token match.
-    key_text = normalise_name(key.replace("soccer", ""))
-    title_text = normalise_name(title)
-    source_text = title_text or key_text
-    source_tokens = set(source_text.split())
-    if not source_tokens:
-        return None
-
-    ranked = []
-    for league in leagues:
-        league_tokens = set(normalise_name(league.get("strLeague")).split())
-        if not league_tokens:
-            continue
-        overlap = len(source_tokens & league_tokens)
-        score = overlap / max(1, len(source_tokens | league_tokens))
-        if overlap >= 2 and score >= 0.55:
-            ranked.append((score, league))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    if ranked and (len(ranked) == 1 or ranked[0][0] - ranked[1][0] >= 0.15):
-        return ranked[0][1]
     return None
 
 def american_to_decimal(american_odds):
