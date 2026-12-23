@@ -131,6 +131,111 @@ class IntegratedEngineTests(unittest.TestCase):
         }
         self.assertFalse(engine.stats_are_fresh(stats))
 
+    def test_verified_league_catalogue_maps_additional_domestic_leagues(self):
+        expected = [
+            ("soccer_mls", "American Major League Soccer"),
+            ("soccer_liga_mx", "Mexican Primera League"),
+            ("soccer_primeira_liga", "Portuguese Primeira Liga"),
+            ("soccer_brasileirao", "Brazilian Serie A"),
+            ("soccer_argentina_primera", "Argentinian Primera Division"),
+            ("soccer_scottish_premiership", "Scottish Premier League"),
+            ("soccer_eliteserien", "Norwegian Eliteserien"),
+            ("soccer_japan_j_league", "Japanese J1 League"),
+            ("soccer_turkey_super_lig", "Turkish Super Lig"),
+            ("soccer_sweden_allsvenskan", "Swedish Allsvenskan"),
+            ("soccer_greek_super_league", "Greek Superleague Greece"),
+            ("soccer_swiss_super_league", "Swiss Super League"),
+            ("soccer_a_league", "Australian A-League"),
+            ("soccer_germany_bundesliga2", "German 2. Bundesliga"),
+            ("soccer_spain_segunda_division", "Spanish La Liga 2"),
+            ("soccer_italy_serie_b", "Italian Serie B"),
+            ("soccer_england_league2", "English League 2"),
+            ("soccer_japan_j2_league", "Japanese J2 League"),
+            ("soccer_netherlands_eerste_divisie", "Dutch Eerste Divisie"),
+            ("soccer_greek_super_league_2", "Greek Super League 2"),
+        ]
+        competitions = [
+            {"key": key, "title": key.replace("soccer_", "").replace("_", " ")}
+            for key, _ in expected
+        ]
+        leagues = [
+            {"idLeague": str(5000 + index), "strLeague": name, "strSport": "Soccer"}
+            for index, (_, name) in enumerate(expected)
+        ]
+
+        mapped, unmapped = engine.map_propline_competitions(
+            competitions, leagues
+        )
+
+        self.assertEqual(len(mapped), len(expected))
+        self.assertEqual(unmapped, [])
+        self.assertEqual(
+            [league["strLeague"] for _, league in mapped],
+            [name for _, name in expected],
+        )
+
+    def test_league_mapping_accepts_exact_alternate_name(self):
+        competitions = [{
+            "key": "soccer_scottish_premiership",
+            "title": "Scottish Premiership",
+        }]
+        leagues = [{
+            "idLeague": "4330",
+            "strLeague": "Scottish Premier League",
+            "strLeagueAlternate": "Scottish Premiership, SPFL",
+            "strSport": "Soccer",
+        }]
+
+        mapped, unmapped = engine.map_propline_competitions(
+            competitions, leagues
+        )
+
+        self.assertEqual(len(mapped), 1)
+        self.assertEqual(mapped[0][1]["idLeague"], "4330")
+        self.assertEqual(unmapped, [])
+
+    def test_recent_sample_excludes_matches_older_than_freshness_window(self):
+        today = engine._utc_now().date()
+        ages = [2, 10, 20, 35, 55, 65, 70, 80]
+        matches = [
+            {"date": (today - timedelta(days=age)).isoformat()}
+            for age in ages
+        ]
+
+        selected = engine.select_recent_fresh_matches(
+            matches, reference_date=today
+        )
+
+        self.assertEqual(len(selected), 5)
+        self.assertTrue(all(
+            0 <= (today - engine.parse_match_date(item["date"])).days
+            <= engine.MAX_STAT_AGE_DAYS
+            for item in selected
+        ))
+        self.assertEqual(
+            selected[0]["date"],
+            (today - timedelta(days=2)).isoformat(),
+        )
+
+    def test_recent_sample_can_be_insufficient_even_with_old_history(self):
+        today = engine._utc_now().date()
+        ages = [5, 20, 65, 75, 90]
+        matches = [
+            {"date": (today - timedelta(days=age)).isoformat()}
+            for age in ages
+        ]
+
+        selected = engine.select_recent_fresh_matches(
+            matches, reference_date=today
+        )
+
+        self.assertEqual(len(selected), 2)
+        self.assertFalse(engine.stats_are_fresh({
+            "latest_match_date": selected[0]["date"],
+            "oldest_match_date": selected[-1]["date"],
+            "matches_used": len(selected),
+        }))
+
     def test_american_odds_conversion(self):
         self.assertAlmostEqual(engine.american_to_decimal(150), 2.5)
         self.assertAlmostEqual(engine.american_to_decimal(-200), 1.5)
