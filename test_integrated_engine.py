@@ -177,6 +177,30 @@ class IntegratedEngineTests(unittest.TestCase):
             [name for _, name in expected],
         )
 
+    def test_greek_super_league_one_alias_does_not_match_tier_two(self):
+        competition = {
+            "key": "soccer_greek_super_league",
+            "title": "Greek Super League",
+        }
+        leagues = [
+            {
+                "idLeague": "4336",
+                "strLeague": "Greek Super League 1",
+                "strSport": "Soccer",
+            },
+            {
+                "idLeague": "4640",
+                "strLeague": "Greek Super League 2",
+                "strSport": "Soccer",
+            },
+        ]
+
+        resolved = engine.resolve_thesportsdb_league(
+            competition, leagues
+        )
+
+        self.assertEqual(resolved["idLeague"], "4336")
+
     def test_league_mapping_accepts_exact_alternate_name(self):
         competitions = [{
             "key": "soccer_scottish_premiership",
