@@ -1,6 +1,8 @@
 """Offline unit tests for DrawOracle's integrated value-engine calculations."""
 
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 
 import draworacle_engine as engine
 
@@ -51,6 +53,83 @@ class IntegratedEngineTests(unittest.TestCase):
         ])
         self.assertEqual(len({item[1]["idLeague"] for item in mapped}), 1)
         self.assertEqual(unmapped, ["soccer_unknown"])
+
+    def test_league_mapping_does_not_confuse_competition_tiers(self):
+        competitions = [
+            {"key": "soccer_greek_super_league_2", "title": "Greek Super League 2"},
+            {"key": "soccer_germany_bundesliga2", "title": "German 2. Bundesliga"},
+        ]
+        leagues = [
+            {"idLeague": "4336", "strLeague": "Greek Super League 1", "strSport": "Soccer"},
+            {"idLeague": "4331", "strLeague": "German Bundesliga", "strSport": "Soccer"},
+        ]
+
+        mapped, unmapped = engine.map_propline_competitions(competitions, leagues)
+
+        self.assertEqual(mapped, [])
+        self.assertEqual(
+            unmapped,
+            ["soccer_greek_super_league_2", "soccer_germany_bundesliga2"],
+        )
+
+    def test_league_catalogue_adds_existing_verified_ids(self):
+        with patch.object(engine, "api_request", return_value={
+            "leagues": [
+                {"idLeague": "4328", "strLeague": "English Premier League", "strSport": "Soccer"},
+                {"idLeague": "9999", "strLeague": "Live New League", "strSport": "Soccer"},
+            ]
+        }):
+            leagues = engine.get_thesportsdb_soccer_leagues()
+
+        ids = {item["idLeague"] for item in leagues}
+        self.assertIn("4328", ids)
+        self.assertIn("4668", ids)  # Existing verified Saudi Pro League ID.
+        self.assertIn("9999", ids)
+        self.assertEqual(
+            sum(item["strLeague"] == "English Premier League" for item in leagues),
+            1,
+        )
+
+    def test_stats_are_fresh_when_entire_sample_is_within_window(self):
+        today = datetime.now(timezone.utc).date()
+        stats = {
+            "latest_match_date": (today - timedelta(days=3)).isoformat(),
+            "oldest_match_date": (today - timedelta(days=45)).isoformat(),
+            "matches_used": 8,
+        }
+        self.assertTrue(engine.stats_are_fresh(stats))
+
+    def test_stats_are_stale_when_oldest_sample_match_exceeds_window(self):
+        today = datetime.now(timezone.utc).date()
+        stats = {
+            "latest_match_date": (today - timedelta(days=3)).isoformat(),
+            "oldest_match_date": (
+                today - timedelta(days=engine.MAX_STAT_AGE_DAYS + 1)
+            ).isoformat(),
+            "matches_used": 8,
+        }
+        self.assertFalse(engine.stats_are_fresh(stats))
+
+    def test_stats_are_stale_when_latest_match_exceeds_window(self):
+        today = datetime.now(timezone.utc).date()
+        stats = {
+            "latest_match_date": (
+                today - timedelta(days=engine.MAX_STAT_AGE_DAYS + 1)
+            ).isoformat(),
+            "oldest_match_date": (
+                today - timedelta(days=engine.MAX_STAT_AGE_DAYS + 5)
+            ).isoformat(),
+            "matches_used": 8,
+        }
+        self.assertFalse(engine.stats_are_fresh(stats))
+
+    def test_stats_are_stale_when_oldest_date_is_missing(self):
+        today = datetime.now(timezone.utc).date()
+        stats = {
+            "latest_match_date": (today - timedelta(days=3)).isoformat(),
+            "matches_used": 8,
+        }
+        self.assertFalse(engine.stats_are_fresh(stats))
 
     def test_american_odds_conversion(self):
         self.assertAlmostEqual(engine.american_to_decimal(150), 2.5)
