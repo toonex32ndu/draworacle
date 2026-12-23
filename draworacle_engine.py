@@ -124,7 +124,7 @@ LEAGUES = [
 
     # Additional TheSportsDB soccer competitions with verified IDs.
     (4330, "Scottish Premier League"),
-    (4336, "Greek Superleague Greece"),
+    (4336, "Greek Super League 1"),
     (4339, "Turkish Super Lig"),
     (4344, "Portuguese Primeira Liga"),
     (4346, "American Major League Soccer"),
@@ -2041,7 +2041,7 @@ PROPLINE_LEAGUE_ALIASES = {
     "soccer_turkey_super_lig": ["Turkish Super Lig"],
     "soccer_belgium_pro_league": ["Belgian Pro League"],
     "soccer_sweden_allsvenskan": ["Swedish Allsvenskan", "Allsvenskan"],
-    "soccer_greek_super_league": ["Greek Superleague Greece", "Greek Super League"],
+    "soccer_greek_super_league": ["Greek Super League 1", "Greek Superleague Greece", "Greek Super League"],
     "soccer_swiss_super_league": ["Swiss Super League"],
     "soccer_a_league": ["Australian A-League", "A-League"],
     "soccer_uefa_champions_league": ["UEFA Champions League"],
