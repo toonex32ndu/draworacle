@@ -330,5 +330,48 @@ class IntegratedEngineTests(unittest.TestCase):
         )
 
 
+    def test_team_id_negative_result_is_cached(self):
+        engine.team_id_cache.clear()
+        with patch.object(engine, "api_request", return_value={"teams": []}) as request:
+            self.assertIsNone(engine.get_team_id("Unknown Club", "4328"))
+            self.assertIsNone(engine.get_team_id("Unknown Club", "4328"))
+        request.assert_called_once()
+
+    def test_team_id_transient_empty_payload_is_not_cached(self):
+        engine.team_id_cache.clear()
+        with patch.object(engine, "api_request", side_effect=[{}, {"teams": []}]) as request:
+            self.assertIsNone(engine.get_team_id("Unknown Club", "4328"))
+            self.assertIsNone(engine.get_team_id("Unknown Club", "4328"))
+        self.assertEqual(request.call_count, 2)
+
+    def test_football_charts_no_match_is_cached(self):
+        engine.football_charts_team_cache.clear()
+        engine.football_charts_data["premier"] = {"valid_matches": []}
+        try:
+            with patch.object(engine, "find_football_charts_team_name", return_value=None) as finder:
+                self.assertIsNone(engine.get_football_charts_team_stats("Unknown Club", "English Premier League"))
+                self.assertIsNone(engine.get_football_charts_team_stats("Unknown Club", "English Premier League"))
+            finder.assert_called_once()
+        finally:
+            engine.football_charts_data.pop("premier", None)
+            engine.football_charts_team_cache.clear()
+
+    def test_thesportsdb_event_index_is_cached_per_league(self):
+        engine.thesportsdb_event_index_cache.clear()
+        payload = {"events": [{
+            "strHomeTeam": "Home FC",
+            "strAwayTeam": "Away FC",
+            "dateEvent": "2026-12-24",
+            "idEvent": "event-1",
+        }]}
+        with patch.object(engine, "api_request", return_value=payload) as request:
+            first = engine.build_thesportsdb_event_index("4328")
+            second = engine.build_thesportsdb_event_index("4328")
+        self.assertEqual(first, second)
+        self.assertEqual(first[("home", "away", "2026-12-24")], "event-1")
+        request.assert_called_once()
+        engine.thesportsdb_event_index_cache.clear()
+
+
 if __name__ == "__main__":
     unittest.main()
