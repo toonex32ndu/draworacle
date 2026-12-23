@@ -84,6 +84,9 @@ class IntegratedEngineTests(unittest.TestCase):
         ids = {item["idLeague"] for item in leagues}
         self.assertIn("4328", ids)
         self.assertIn("4668", ids)  # Existing verified Saudi Pro League ID.
+        self.assertIn("4330", ids)  # Scottish Premier League.
+        self.assertIn("4344", ids)  # Portuguese Primeira Liga.
+        self.assertIn("4358", ids)  # Norwegian Eliteserien.
         self.assertIn("9999", ids)
         self.assertEqual(
             sum(item["strLeague"] == "English Premier League" for item in leagues),
