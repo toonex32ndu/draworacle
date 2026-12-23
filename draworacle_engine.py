@@ -121,6 +121,28 @@ LEAGUES = [
     (4951, "Colombian Torneo DIMAYOR"),
     (4627, "Chilean Primera Division"),
     (5072, "Uruguayan Segunda Division"),
+
+    # Additional TheSportsDB soccer competitions with verified IDs.
+    (4330, "Scottish Premier League"),
+    (4336, "Greek Superleague Greece"),
+    (4339, "Turkish Super Lig"),
+    (4344, "Portuguese Primeira Liga"),
+    (4346, "American Major League Soccer"),
+    (4347, "Swedish Allsvenskan"),
+    (4350, "Mexican Primera League"),
+    (4351, "Brazilian Serie A"),
+    (4356, "Australian A-League"),
+    (4358, "Norwegian Eliteserien"),
+    (4394, "Italian Serie B"),
+    (4397, "English League 2"),
+    (4399, "German 2. Bundesliga"),
+    (4400, "Spanish La Liga 2"),
+    (4406, "Argentinian Primera Division"),
+    (4633, "Japanese J1 League"),
+    (4640, "Greek Super League 2"),
+    (4641, "Dutch Eerste Divisie"),
+    (4675, "Swiss Super League"),
+    (4824, "Japanese J2 League"),
 ]
 
 
@@ -650,6 +672,42 @@ def parse_match_date(value):
     return None
 
 
+def select_recent_fresh_matches(matches, reference_date=None):
+    """Select up to the latest N completed matches inside the freshness window.
+
+    Older matches are excluded before calculating team averages. A team may
+    use fewer than RECENT_MATCH_LIMIT matches, but never fewer than
+    MIN_TEAM_MATCHES; callers must enforce that minimum.
+    """
+    if reference_date is None:
+        reference_date = _utc_now().date()
+
+    cutoff = reference_date - timedelta(days=MAX_STAT_AGE_DAYS)
+    selected = []
+    seen = set()
+
+    for match in matches or []:
+        if not isinstance(match, dict):
+            continue
+        match_date = parse_match_date(match.get("date"))
+        if match_date is None or not (cutoff <= match_date <= reference_date):
+            continue
+
+        identity = (
+            str(match.get("event_id") or match.get("match_id") or ""),
+            match_date.isoformat(),
+            normalise_name(match.get("home") or match.get("home_team") or ""),
+            normalise_name(match.get("away") or match.get("away_team") or ""),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
+        selected.append((match_date, match))
+
+    selected.sort(key=lambda item: item[0], reverse=True)
+    return [match for _, match in selected[:RECENT_MATCH_LIMIT]]
+
+
 # ============================================================
 # FOOTBALL CHARTS TEAM STATISTICS
 # IMPROVED NAME MATCHING AND DATA VALIDATION
@@ -754,18 +812,15 @@ def get_football_charts_team_stats(team, league_name):
         reverse=True
     )
 
-    if len(team_matches) < MIN_TEAM_MATCHES:
-
+    recent = select_recent_fresh_matches(team_matches)
+    if len(recent) < MIN_TEAM_MATCHES:
         print(
-            f"Football Charts: insufficient reliable statistics "
-            f"for {team}. Matched as {matched_name}; "
-            f"found {len(team_matches)} match(es), "
-            f"minimum required is {MIN_TEAM_MATCHES}."
+            f"Football Charts: insufficient fresh statistics for {team}. "
+            f"Matched as {matched_name}; {len(recent)} match(es) are within "
+            f"the {MAX_STAT_AGE_DAYS}-day window; minimum required is "
+            f"{MIN_TEAM_MATCHES}."
         )
-
         return None
-
-    recent = team_matches[:RECENT_MATCH_LIMIT]
 
     games = len(recent)
 
@@ -1315,26 +1370,15 @@ def get_stats(
         league_name
     )
 
-    if len(matches) < MIN_TEAM_MATCHES:
-
-        print(
-            f"Insufficient statistics for {team}: "
-            f"{len(matches)} valid completed match(es); "
-            f"minimum required is {MIN_TEAM_MATCHES}."
-        )
-
-        return None
-
-    recent = matches[:RECENT_MATCH_LIMIT]
-
+    recent = select_recent_fresh_matches(matches)
     games = len(recent)
 
     if games < MIN_TEAM_MATCHES:
-
         print(
-            f"Skipping {team}: only {games} usable match(es)."
+            f"Insufficient fresh statistics for {team}: {games} match(es) "
+            f"within the {MAX_STAT_AGE_DAYS}-day window; "
+            f"minimum required is {MIN_TEAM_MATCHES}."
         )
-
         return None
 
     total_goals = sum(
@@ -1715,7 +1759,7 @@ def load_football_charts():
 # ============================================================
 
 def stats_are_fresh(stats):
-    """Require the entire team sample to fall within the 60-day window."""
+    """Validate that every match used is inside the configured freshness window."""
     if not isinstance(stats, dict):
         return False
 
@@ -1979,38 +2023,39 @@ PROPLINE_LEAGUE_ALIASES = {
     "soccer_mls": ["American Major League Soccer", "Major League Soccer"],
     "soccer_championship": ["English League Championship", "English Championship"],
     "soccer_eredivisie": ["Dutch Eredivisie"],
-    "soccer_liga_mx": ["Mexican Primera Division", "Liga MX"],
+    "soccer_liga_mx": ["Mexican Primera League", "Mexican Primera Division", "Liga MX"],
     "soccer_primeira_liga": ["Portuguese Primeira Liga"],
     "soccer_brasileirao": ["Brazilian Serie A", "Campeonato Brasileiro Serie A"],
     "soccer_argentina_primera": ["Argentinian Primera Division", "Argentine Primera Division"],
-    "soccer_scottish_premiership": ["Scottish Premiership"],
-    "soccer_saudi_pro": ["Saudi Pro League"],
-    "soccer_japan_j_league": ["Japanese J League", "J1 League"],
+    "soccer_scottish_premiership": ["Scottish Premier League", "Scottish Premiership"],
+    "soccer_saudi_pro": ["Saudi Pro League", "Saudi-Arabian Pro League"],
+    "soccer_japan_j_league": ["Japanese J1 League", "J1 League"],
     "soccer_turkey_super_lig": ["Turkish Super Lig"],
     "soccer_belgium_pro_league": ["Belgian Pro League"],
     "soccer_sweden_allsvenskan": ["Swedish Allsvenskan", "Allsvenskan"],
-    "soccer_greek_super_league": ["Greek Super League"],
+    "soccer_greek_super_league": ["Greek Superleague Greece", "Greek Super League"],
     "soccer_swiss_super_league": ["Swiss Super League"],
-    "soccer_a_league": ["Australian A-League", "A-League Men"],
+    "soccer_a_league": ["Australian A-League", "A-League"],
     "soccer_uefa_champions_league": ["UEFA Champions League"],
     "soccer_copa_libertadores": ["Copa Libertadores"],
     "soccer_copa_sudamericana": ["Copa Sudamericana"],
     "soccer_uefa_europa_league": ["UEFA Europa League"],
-    "soccer_uefa_conference_league": ["UEFA Europa Conference League", "UEFA Europa Conference"],
+    "soccer_uefa_conference_league": ["UEFA Conference League", "UEFA Europa Conference League"],
     "soccer_uefa_nations_league": ["UEFA Nations League"],
     "soccer_fifa_world_cup": ["FIFA World Cup"],
     "soccer_germany_bundesliga2": ["German 2. Bundesliga", "2. Bundesliga"],
-    "soccer_spain_segunda_division": ["Spanish Segunda Division", "Segunda Division"],
+    "soccer_spain_segunda_division": ["Spanish La Liga 2", "Spanish Segunda Division", "Segunda Division"],
     "soccer_italy_serie_b": ["Italian Serie B"],
-    "soccer_england_league2": ["English League Two", "English League 2"],
+    "soccer_england_league2": ["English League 2", "English League Two"],
     "soccer_japan_j2_league": ["Japanese J2 League", "J2 League"],
     "soccer_netherlands_eerste_divisie": ["Dutch Eerste Divisie"],
-    "soccer_england_efl_cup": ["English League Cup", "EFL Cup"],
-    "soccer_spain_copa_del_rey": ["Spanish Copa del Rey", "Copa del Rey"],
-    "soccer_italy_coppa_italia": ["Italian Coppa Italia", "Coppa Italia"],
+    "soccer_england_efl_cup": ["EFL Cup", "English League Cup"],
+    "soccer_spain_copa_del_rey": ["Copa del Rey", "Spanish Copa del Rey"],
+    "soccer_italy_coppa_italia": ["Coppa Italia", "Italian Coppa Italia"],
     "soccer_turkey_cup": ["Turkish Cup"],
     "soccer_greek_super_league_2": ["Greek Super League 2"],
-    "soccer_fa_cup": ["English FA Cup"],
+    "soccer_fa_cup": ["FA Cup", "English FA Cup"],
+    "soccer_france_coupe_de_france": ["Coupe de France", "French Coupe de France"],
 }
 
 def _utc_now():
@@ -2117,11 +2162,10 @@ def get_thesportsdb_soccer_leagues():
     return combined
 
 def resolve_thesportsdb_league(sport, leagues):
-    """Resolve only exact normalised names or explicitly verified aliases.
+    """Resolve exact verified names, including TheSportsDB alternate names.
 
-    Partial/fuzzy matching can confuse competitions with different tiers,
-    such as Greek Super League 1 and Greek Super League 2. An unresolved
-    competition is safer than using another competition's statistics.
+    No fuzzy matching is used: similarly named competition tiers must never
+    be conflated. Alternate names are split into individual exact candidates.
     """
     key = str(sport.get("key") or "").strip()
     title = str(sport.get("title") or sport.get("name") or "").strip()
@@ -2130,21 +2174,37 @@ def resolve_thesportsdb_league(sport, leagues):
         candidates.append(title)
     candidates.extend(PROPLINE_LEAGUE_ALIASES.get(key, []))
 
-    for candidate in candidates:
-        wanted = normalise_name(candidate)
-        if not wanted:
-            continue
-        exact = [
-            league for league in leagues
-            if normalise_name(league.get("strLeague")) == wanted
-        ]
-        if len(exact) == 1:
-            return exact[0]
-        if len(exact) > 1:
-            # Duplicate names with different IDs are ambiguous.
-            return None
+    wanted_names = {
+        normalise_name(candidate)
+        for candidate in candidates
+        if normalise_name(candidate)
+    }
+    if not wanted_names:
+        return None
 
-    return None
+    matches = []
+    seen_ids = set()
+    for league in leagues:
+        if not isinstance(league, dict):
+            continue
+        if str(league.get("strSport") or "Soccer").casefold() != "soccer":
+            continue
+
+        names = {normalise_name(league.get("strLeague"))}
+        alternate = str(league.get("strLeagueAlternate") or "")
+        names.update(
+            normalise_name(part)
+            for part in re.split(r"[,;|]", alternate)
+            if normalise_name(part)
+        )
+        if wanted_names.intersection(names):
+            league_id = str(league.get("idLeague") or "").strip()
+            if league_id and league_id not in seen_ids:
+                matches.append(league)
+                seen_ids.add(league_id)
+
+    # One unique league ID is acceptable; multiple matches are ambiguous.
+    return matches[0] if len(matches) == 1 else None
 
 def american_to_decimal(american_odds):
     try:
