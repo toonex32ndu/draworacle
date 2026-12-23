@@ -47,6 +47,9 @@ last_request_time = 0
 team_id_cache = {}
 team_stats_cache = {}
 football_charts_team_cache = {}
+# Per-run negative caches prevent repeated provider lookups for the same team.
+team_stats_miss_cache = set()
+thesportsdb_event_index_cache = {}
 
 league_season_cache = {}
 league_current_season_cache = {}
@@ -740,6 +743,7 @@ def get_football_charts_team_stats(team, league_name):
     league_data = football_charts_data.get(league_code)
 
     if not league_data:
+        # Do not cache absent provider data; it may be a transient load/API issue.
         return None
 
     valid_matches = league_data.get("valid_matches", [])
@@ -754,6 +758,8 @@ def get_football_charts_team_stats(team, league_name):
             f"Football Charts: no reliable team-name match "
             f"found for {team}. Using TheSportsDB fallback."
         )
+        # The league dataset is present and was searched successfully.
+        football_charts_team_cache[cache_key] = None
         return None
 
     matched_name, match_score = matched
@@ -827,6 +833,7 @@ def get_football_charts_team_stats(team, league_name):
             f"the {MAX_STAT_AGE_DAYS}-day window; minimum required is "
             f"{MIN_TEAM_MATCHES}."
         )
+        football_charts_team_cache[cache_key] = None
         return None
 
     games = len(recent)
@@ -948,10 +955,15 @@ def get_team_id(team, league_id=None):
         return team_id_cache[cache_key]
 
     data = api_request("searchteams.php", {"t": team})
-    teams = data.get("teams") or []
+    raw_teams = data.get("teams")
 
-    if not isinstance(teams, list):
+    # Only cache a negative result when the provider returned a valid
+    # teams list. An empty/malformed API response may be transient.
+    if raw_teams is None:
         return None
+    if not isinstance(raw_teams, list):
+        return None
+    teams = raw_teams
 
     candidates = []
     expected_league_id = str(league_id or "")
@@ -973,6 +985,7 @@ def get_team_id(team, league_id=None):
             f"No verified team ID found for {team}"
             + (f" in league {league_id}." if league_id else ".")
         )
+        team_id_cache[cache_key] = None
         return None
 
     # Prefer an exact official-name match over an alternate-name match.
@@ -986,6 +999,7 @@ def get_team_id(team, league_id=None):
 
     if len(distinct_ids) != 1:
         print(f"Ambiguous TheSportsDB team search for {team}; refusing to guess.")
+        team_id_cache[cache_key] = None
         return None
 
     team_id = next(iter(distinct_ids))
@@ -1339,6 +1353,9 @@ def get_stats(
     league_id,
     league_name
 ):
+    negative_key = (str(league_id), normalise_name(team))
+    if negative_key in team_stats_miss_cache:
+        return None
 
     # First choice: Football Charts.
     football_stats = get_football_charts_team_stats(
@@ -1386,6 +1403,7 @@ def get_stats(
             f"within the {MAX_STAT_AGE_DAYS}-day window; "
             f"minimum required is {MIN_TEAM_MATCHES}."
         )
+        team_stats_miss_cache.add(negative_key)
         return None
 
     total_goals = sum(
@@ -2327,6 +2345,10 @@ def _kickoff_is_upcoming(value):
         return False
 
 def build_thesportsdb_event_index(league_id):
+    league_key = str(league_id)
+    if league_key in thesportsdb_event_index_cache:
+        return thesportsdb_event_index_cache[league_key]
+
     payload = api_request("eventsnextleague.php", {"id": league_id})
     events = payload.get("events") or []
     index = {}
@@ -2338,6 +2360,9 @@ def build_thesportsdb_event_index(league_id):
         date_text = str(event.get("dateEvent") or "")
         if home and away and date_text:
             index[(home, away, date_text)] = str(event.get("idEvent") or "")
+    # Cache even an empty, valid event list to avoid duplicate calls for
+    # PropLine aliases resolving to the same historical league.
+    thesportsdb_event_index_cache[league_key] = index
     return index
 
 def find_thesportsdb_event_id(index, home, away, kickoff):
