@@ -22,9 +22,22 @@ def team_sample_dates(league_data):
         for side in ("home_team", "away_team"):
             team = str(match.get(side) or "").strip()
             if team:
-                grouped[engine.normalise_name(team)].append(
-                    {"date": match_date.isoformat()}
-                )
+                grouped[engine.normalise_name(team)].append({
+                    "date": match_date.isoformat(),
+                    "match_id": match.get("match_id"),
+                    "home_team": match.get("home_team"),
+                    "away_team": match.get("away_team"),
+                    "goals": (
+                        match.get("home_goals")
+                        if side == "home_team"
+                        else match.get("away_goals")
+                    ),
+                    "opponent_goals": (
+                        match.get("away_goals")
+                        if side == "home_team"
+                        else match.get("home_goals")
+                    ),
+                })
     return grouped
 
 
