@@ -693,11 +693,18 @@ def select_recent_fresh_matches(matches, reference_date=None):
         if match_date is None or not (cutoff <= match_date <= reference_date):
             continue
 
+        provider_id = str(
+            match.get("event_id") or match.get("match_id") or ""
+        ).strip()
         identity = (
-            str(match.get("event_id") or match.get("match_id") or ""),
-            match_date.isoformat(),
-            normalise_name(match.get("home") or match.get("home_team") or ""),
-            normalise_name(match.get("away") or match.get("away_team") or ""),
+            ("id", provider_id) if provider_id else (
+                "record",
+                match_date.isoformat(),
+                normalise_name(match.get("home") or match.get("home_team") or ""),
+                normalise_name(match.get("away") or match.get("away_team") or ""),
+                match.get("goals", match.get("home_goals")),
+                match.get("opponent_goals", match.get("away_goals")),
+            )
         )
         if identity in seen:
             continue
@@ -2028,6 +2035,7 @@ PROPLINE_LEAGUE_ALIASES = {
     "soccer_brasileirao": ["Brazilian Serie A", "Campeonato Brasileiro Serie A"],
     "soccer_argentina_primera": ["Argentinian Primera Division", "Argentine Primera Division"],
     "soccer_scottish_premiership": ["Scottish Premier League", "Scottish Premiership"],
+    "soccer_eliteserien": ["Norwegian Eliteserien", "Eliteserien"],
     "soccer_saudi_pro": ["Saudi Pro League", "Saudi-Arabian Pro League"],
     "soccer_japan_j_league": ["Japanese J1 League", "J1 League"],
     "soccer_turkey_super_lig": ["Turkish Super Lig"],
