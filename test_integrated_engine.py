@@ -349,6 +349,39 @@ class IntegratedEngineTests(unittest.TestCase):
             engine.BASE_URL = original_url
             engine.thesportsdb_disabled_notice_printed = original_notice
 
+    def test_verified_football_charts_team_aliases(self):
+        today = engine._utc_now().date()
+        matches = [
+            {"home_team": "Leeds", "away_team": "Arsenal"},
+            {"home_team": "Tottenham", "away_team": "Chelsea"},
+            {"home_team": "Hull", "away_team": "Coventry"},
+        ]
+        expected = {
+            "Leeds United": "Leeds",
+            "Tottenham Hotspur": "Tottenham",
+            "Hull City": "Hull",
+            "Coventry City": "Coventry",
+        }
+        for requested, matched in expected.items():
+            result = engine.find_football_charts_team_name(requested, matches)
+            self.assertIsNotNone(result)
+            self.assertEqual(result[0], matched)
+
+    def test_missing_statistics_provider_is_cached_without_team_lookup(self):
+        key = ("4328", engine.normalise_name("Unknown Club"))
+        engine.team_stats_miss_cache.discard(key)
+        old_key, old_url = engine.API_KEY, engine.BASE_URL
+        try:
+            engine.API_KEY, engine.BASE_URL = "", None
+            with patch.object(engine, "get_football_charts_team_stats", return_value=None), \
+                 patch.object(engine, "get_team_id") as lookup:
+                self.assertIsNone(engine.get_stats("Unknown Club", None, "4328", "English Premier League"))
+                self.assertIsNone(engine.get_stats("Unknown Club", None, "4328", "English Premier League"))
+                lookup.assert_not_called()
+        finally:
+            engine.API_KEY, engine.BASE_URL = old_key, old_url
+            engine.team_stats_miss_cache.discard(key)
+
     def test_team_id_lookup_without_api_key_fails_fast(self):
         original_key = engine.API_KEY
         original_url = engine.BASE_URL
