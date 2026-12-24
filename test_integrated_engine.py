@@ -330,6 +330,40 @@ class IntegratedEngineTests(unittest.TestCase):
         )
 
 
+    def test_thesportsdb_request_is_skipped_without_api_key(self):
+        original_key = engine.API_KEY
+        original_url = engine.BASE_URL
+        original_notice = engine.thesportsdb_disabled_notice_printed
+        try:
+            engine.API_KEY = ""
+            engine.BASE_URL = None
+            engine.thesportsdb_disabled_notice_printed = False
+            with patch.object(engine.session, "get") as request:
+                self.assertEqual(
+                    engine.api_request("searchteams.php", {"t": "Unknown Club"}),
+                    {},
+                )
+                request.assert_not_called()
+        finally:
+            engine.API_KEY = original_key
+            engine.BASE_URL = original_url
+            engine.thesportsdb_disabled_notice_printed = original_notice
+
+    def test_team_id_lookup_without_api_key_fails_fast(self):
+        original_key = engine.API_KEY
+        original_url = engine.BASE_URL
+        try:
+            engine.API_KEY = ""
+            engine.BASE_URL = None
+            engine.team_id_cache.clear()
+            with patch.object(engine.session, "get") as request:
+                self.assertIsNone(engine.get_team_id("Unknown Club", "4328"))
+                request.assert_not_called()
+        finally:
+            engine.API_KEY = original_key
+            engine.BASE_URL = original_url
+            engine.team_id_cache.clear()
+
     def test_team_id_negative_result_is_cached(self):
         engine.team_id_cache.clear()
         with patch.object(engine, "api_request", return_value={"teams": []}) as request:
