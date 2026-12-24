@@ -20,11 +20,14 @@ from football_charts_stats import get_football_charts_stats
 # DRAWORACLE - FIXTURE AND VALUE PREDICTION ENGINE
 # ============================================================
 
-API_KEY = os.getenv("THESPORTSDB_API_KEY", "123").strip() or "123"
-
+# TheSportsDB is optional. Never silently fall back to the shared demo key
+# when the repository secret is absent; that can trigger provider throttling.
+API_KEY = os.getenv("THESPORTSDB_API_KEY", "").strip()
 BASE_URL = (
     f"https://www.thesportsdb.com/api/v1/json/{API_KEY}"
+    if API_KEY else None
 )
+thesportsdb_disabled_notice_printed = False
 
 DAYS_AHEAD = 4
 MAX_PREDICTIONS = 10
@@ -202,12 +205,21 @@ LEAGUE_RATE = {
 # ============================================================
 
 def api_request(endpoint, params=None):
-    """Make a rate-limited request with bounded retries.
+    """Make a rate-limited TheSportsDB request with bounded retries.
 
-    The final failed attempt never sleeps because there will be no
-    subsequent request. This prevents needless GitHub Actions delays.
+    If no explicit API key is configured, return immediately instead of
+    using the shared demo key or repeatedly retrying an unavailable provider.
     """
-    global last_request_time
+    global last_request_time, thesportsdb_disabled_notice_printed
+
+    if not API_KEY or not BASE_URL:
+        if not thesportsdb_disabled_notice_printed:
+            print(
+                "TheSportsDB disabled: THESPORTSDB_API_KEY is not configured. "
+                "Football Charts and other available sources remain enabled."
+            )
+            thesportsdb_disabled_notice_printed = True
+        return {}
 
     url = f"{BASE_URL}/{endpoint}"
 
