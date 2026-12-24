@@ -411,6 +411,15 @@ TEAM_NAME_ALIASES = {
     "malaga cf": {
         "malaga",
     },
+    # Verified naming differences observed in Football Charts match records.
+    "leeds united": {"leeds"},
+    "leeds": {"leeds united"},
+    "tottenham hotspur": {"tottenham"},
+    "tottenham": {"tottenham hotspur"},
+    "hull city": {"hull"},
+    "hull": {"hull city"},
+    "coventry city": {"coventry"},
+    "coventry": {"coventry city"},
 }
 
 # Club suffixes are removed only when they occur as separate
@@ -1378,17 +1387,25 @@ def get_stats(
     if football_stats:
         return football_stats
 
-    # Second choice: TheSportsDB.
+    # Second choice: TheSportsDB. Do not attempt lookups when the optional
+    # provider is disabled; cache the miss so repeated fixtures stay fast.
+    if not API_KEY or not BASE_URL:
+        team_stats_miss_cache.add(negative_key)
+        print(
+            f"Statistics unavailable for {team}: no Football Charts match "
+            "and TheSportsDB API key is not configured."
+        )
+        return None
+
     if not team_id:
         team_id = get_team_id(team, league_id)
 
     if not team_id:
-
+        team_stats_miss_cache.add(negative_key)
         print(
-            f"Cannot retrieve statistics: team ID missing "
+            f"Cannot retrieve statistics: verified team ID missing "
             f"for {team}."
         )
-
         return None
 
     cache_key = (
@@ -2800,7 +2817,9 @@ def run_integrated_engine():
     print("\n" + report_text)
     print("\nVALUE HISTORY")
     print(f"File: {os.path.abspath(VALUE_HISTORY_FILE)}")
+    unchanged = max(0, len(new_history_rows) - added - updated)
     print(f"New records: {added} | Refreshed pending records: {updated}")
+    print(f"Existing prediction snapshots retained: {unchanged}")
     print(f"History rows: {len(history)}")
 
     if os.getenv("DRAWORACLE_SEND_EMAIL", "false").strip().casefold() == "true":
