@@ -57,7 +57,7 @@ LEAGUES = [
     ("Slovenian 1. SNL", "slovenia1"),
     ("Irish Premier Division", "ireland1"),
     ("Irish First Division", "ireland2"),
-    ("Saudi First Division", "saudi2"),
+    ("Saudi First Division League", "saudi2"),
     ("Saudi Pro League", "saudi1"),
     ("South Korean K League 1", "korea1"),
     ("South Korean K League 2", "korea2"),
